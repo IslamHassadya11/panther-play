@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- Panther Ludo in a phone or computer browser. This page starts the same game file (PantherLudo-Iteration3.jar)
+     with CheerpJ, which runs Java inside the browser; nothing is installed on the phone.
+     Put this page and PantherLudo-Iteration3.jar in the same folder of a web server (http or https) and open the
+     address of this page. It does not work when the page is opened as a file. -->
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Panther Ludo</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #1B1640; overflow: hidden; }
+  #game { position: fixed; inset: 0; }
+  #wait { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+          color: #fff; font-family: Arial, Helvetica, sans-serif; text-align: center; padding: 24px; }
+  #wait b { font-size: 26px; letter-spacing: 1px; }
+  #wait span { margin-top: 10px; font-size: 15px; opacity: .85; }
+</style>
+<script src="https://cjrtnc.leaningtech.com/5.0/loader.js"></script>
+</head>
+<body>
+<div id="wait"><b>PANTHER LUDO</b><span id="note">Loading the game. The first time takes a little longer.</span></div>
+<div id="game"></div>
+<script type="module">
+  const note = document.getElementById('note');
+  try {
+    // The game is built with Java 21.
+    await cheerpjInit({ version: 21 });
+    // The game takes the whole page; its window is as large as the page.
+    cheerpjCreateDisplay(-1, -1, document.getElementById('game'));
+    document.getElementById('wait').style.display = 'none';
+    // "/app/" is the web server the page comes from, as the game sees it; the game file is next to this page.
+    const folder = location.pathname.substring(0, location.pathname.lastIndexOf('/') + 1);
+    await cheerpjRunJar('/app' + folder + 'PantherLudo-Iteration3.jar');
+  } catch (problem) {
+    document.getElementById('wait').style.display = 'flex';
+    note.textContent = 'The game could not start: ' + problem;
+  }
+</script>
+</body>
+</html>
