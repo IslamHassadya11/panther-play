@@ -85,6 +85,28 @@ public final class InfoScreens {
         }
         look.addView(choiceRow(context, Texts.get("settings.name.language"), languages, languageNames,
                 Texts.language().name(), v -> listener.settingChanged(Settings.LANGUAGE, v)));
+        // The board, the time of day and the weather, as on the computer.
+        List<String> looks = new ArrayList<>();
+        List<String> lookNames = new ArrayList<>();
+        for (BoardView.BoardLook each : BoardView.BoardLook.values()) {
+            looks.add(each.name());
+            lookNames.add(Texts.get("settings.board." + each.name()));
+        }
+        look.addView(choiceRow(context, Texts.get("settings.name.board"), looks, lookNames,
+                settings.get(Settings.BOARD_LOOK, "LIGHT"), v -> listener.settingChanged(Settings.BOARD_LOOK, v)));
+        boolean atNight = "NIGHT".equals(settings.get(Settings.TIME_OF_DAY, ""))
+                || "NIGHT".equals(settings.get(Settings.WEATHER, ""));
+        look.addView(choiceRow(context, Texts.get("settings.name.time"), List.of("DAY", "NIGHT"),
+                List.of(Texts.get("settings.time.DAY"), Texts.get("settings.time.NIGHT")), atNight ? "NIGHT" : "DAY",
+                v -> listener.settingChanged(Settings.TIME_OF_DAY, v)));
+        List<String> weathers = new ArrayList<>();
+        List<String> weatherNames = new ArrayList<>();
+        for (BoardView.Weather each : BoardView.Weather.values()) {
+            weathers.add(each.name());
+            weatherNames.add(Texts.get("settings.weather." + each.name()));
+        }
+        look.addView(choiceRow(context, Texts.get("settings.name.weather"), weathers, weatherNames,
+                settings.get(Settings.WEATHER, "CLEAR"), v -> listener.settingChanged(Settings.WEATHER, v)));
         look.addView(switchRow(context, Texts.get("settings.name.effects"), Texts.get("settings.effectsHint"),
                 settings.isOn(Settings.COMIC_EFFECTS), on -> listener.settingChanged(Settings.COMIC_EFFECTS,
                         String.valueOf(on))));
@@ -132,7 +154,18 @@ public final class InfoScreens {
 
     private static LinearLayout section(Context context, String title) {
         LinearLayout card = Widgets.card(context);
-        card.addView(new ComicLabel(context, title.toUpperCase(Texts.locale()), 22, Ui.PURPLE), Widgets.wide(0, 4));
+        // The title in white on a cyan band across the top of the card, as on the computer's phone screen.
+        ComicLabel label = new ComicLabel(context, title.toUpperCase(Texts.locale()), 20, 0xFFFFFFFF).centered();
+        android.graphics.drawable.GradientDrawable band = new android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.LEFT_RIGHT, new int[]{0xFF2CE5FF, 0xFF2E9BFF});
+        float round = Ui.dp(13.5f);
+        band.setCornerRadii(new float[]{round, round, round, round, 0, 0, 0, 0});
+        label.setBackground(band);
+        LinearLayout.LayoutParams across = Widgets.lp(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(40));
+        across.setMargins(-Ui.dp(13.5f), -Ui.dp(11.5f), -Ui.dp(13.5f), Ui.dp(6));
+        // The band reaches into the card's padding, up to its frame.
+        card.setClipToPadding(false);
+        card.addView(label, across);
         return card;
     }
 
@@ -151,14 +184,24 @@ public final class InfoScreens {
                                   String chosen, Consumer<String> changed) {
         LinearLayout row = Widgets.column(context);
         row.addView(separator(context));
-        row.addView(Widgets.label(context, name, 15, true, Ui.text()));
         Widgets.Choice<String> choice = new Widgets.Choice<>(context, values, names,
                 values.contains(chosen) ? chosen : values.get(0));
+        choice.setChosenColor(0xFF9FF3FF);
         choice.setListener(changed);
         android.widget.HorizontalScrollView scroll = new android.widget.HorizontalScrollView(context);
         scroll.setHorizontalScrollBarEnabled(false);
         scroll.addView(choice);
-        row.addView(scroll, Widgets.wide(6, 0));
+        if (values.size() <= 2) {
+            // Two choices fit beside the name, as on the computer's phone screen.
+            LinearLayout line = Widgets.row(context);
+            line.setGravity(Gravity.CENTER_VERTICAL);
+            line.addView(Widgets.label(context, name, 15, true, Ui.text()), Widgets.share(1));
+            line.addView(scroll);
+            row.addView(line);
+        } else {
+            row.addView(Widgets.label(context, name, 15, true, Ui.text()));
+            row.addView(scroll, Widgets.wide(6, 0));
+        }
         return row;
     }
 
@@ -298,6 +341,7 @@ public final class InfoScreens {
             canvas.drawCircle(cx, box.centerY(), r, paint);
             Bitmap face = Ui.image("images/panthers/avatar_" + panther + ".png");
             if (face != null) {
+                paint.setAlpha(255);
                 canvas.drawBitmap(face, null, new RectF(cx - r * 0.9f, box.centerY() - r * 0.9f, cx + r * 0.9f,
                         box.centerY() + r * 0.9f), paint);
             }
@@ -359,7 +403,7 @@ public final class InfoScreens {
             LinearLayout card = Widgets.card(context);
             LinearLayout top = Widgets.row(context);
             top.addView(new ComicLabel(context, Texts.get("game.id", game.gameId()), 22, Ui.PINK), Widgets.share(1));
-            TextView level = Widgets.pill(context, Texts.get("level." + game.level()), true);
+            TextView level = Widgets.pill(context, Texts.level(game.level()), true);
             Widgets.stylePill(level, true, levelColor(game.level()));
             top.addView(level);
             card.addView(top);
@@ -467,7 +511,7 @@ public final class InfoScreens {
     public static View rules(Context context, Game.Level level, Runnable back) {
         LinearLayout column = screenColumn(context, Texts.get("rules.title"), back);
         if (level != null) {
-            column.addView(Widgets.label(context, Texts.get("rules.forLevel", Texts.get("level." + level)), 15, true,
+            column.addView(Widgets.label(context, Texts.get("rules.forLevel", Texts.level(level)), 15, true,
                     Ui.text()), Widgets.wide(0, 8));
         }
         String[] parts = {"goal", "turns", "dice", "six", "moving", "capture", "block", "home", "question",
@@ -522,7 +566,7 @@ public final class InfoScreens {
             lines.add(Texts.get("news.lastWinner") + " " + last.placeNames().get(0) + " " + Texts.get(
                     "news.lastWinnerText", last.gameId(), last.finishedAt().format(DateTimeFormatter.ofPattern(
                             "dd/MM/yyyy")), String.format(Locale.ROOT, "%d:%02d", took.toMinutes(),
-                            took.getSeconds() % 60), Texts.get("level." + last.level())));
+                            took.getSeconds() % 60), Texts.level(last.level())));
             if (!winners.isEmpty()) {
                 StringBuilder fame = new StringBuilder(Texts.get("news.hallOfFame")).append(":");
                 for (GameHistory.Winner winner : winners) {

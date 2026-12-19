@@ -109,7 +109,7 @@ public final class GameScreen extends FrameLayout implements Game.Listener {
 
         // The top line: the level, the game number and MENU.
         LinearLayout top = Widgets.row(context);
-        TextView level = Widgets.pill(context, Texts.get("hud.title", Texts.get("level." + game.level()))
+        TextView level = Widgets.pill(context, Texts.get("hud.title", Texts.level(game.level()))
                 .toUpperCase(Texts.locale()), true);
         Widgets.stylePill(level, true, 0xFFFFE08A);
         level.setTypeface(Ui.comic(level.getText().toString()));
@@ -122,7 +122,7 @@ public final class GameScreen extends FrameLayout implements Game.Listener {
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         numberParams.setMarginStart(Ui.dp(8));
         top.addView(number, numberParams);
-        top.addView(new View(context), Widgets.share(1));
+        top.addView(Widgets.filler(context));
         TextView menu = Widgets.pill(context, "≡ " + Texts.upper("game.phone.menuKey"), false);
         menu.setTypeface(Ui.comic("MENU"));
         menu.setTextSize(17);
@@ -204,7 +204,7 @@ public final class GameScreen extends FrameLayout implements Game.Listener {
         dice = new DiceView(context);
         dice.setBonusDie(!dieName.isEmpty(), dieName.toUpperCase(Locale.ROOT));
         diceRow.addView(dice);
-        diceRow.addView(new View(context), Widgets.share(1));
+        diceRow.addView(Widgets.filler(context));
         roll = new Widgets.ComicKey(context, Texts.upper("game.roll"), Widgets.LILAC).size(50, 24);
         roll.setOnClickListener(v -> listener.rollRequested());
         LinearLayout.LayoutParams rollParams = Widgets.lp(Ui.dp(160), ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -615,6 +615,19 @@ public final class GameScreen extends FrameLayout implements Game.Listener {
 
     // ------------------------------------------------------------------ moments, sheets
 
+    /**
+     * Plays the opening of a new match: the four claw scratches, then a card for every player. The match waits until it
+     * is over; a tap skips it.
+     */
+    public void playIntro() {
+        showingMoment = true;
+        stage.showMoment(new IntroView(getContext(), game.players(), () -> {
+            stage.clearMoment();
+            showingMoment = false;
+            checkIdle();
+        }));
+    }
+
     private void showMoment(MomentView.Kind kind, String title, String line, Player player) {
         if (!momentsOn) {
             return;
@@ -733,6 +746,7 @@ public final class GameScreen extends FrameLayout implements Game.Listener {
             float cy = box.centerY();
             Bitmap face = Ui.avatar(color);
             if (face != null) {
+                paint.setAlpha(255);
                 canvas.drawBitmap(face, null, new RectF(cx - r, cy - r, cx + r, cy + r), paint);
             }
             // The ring of the turn timer.
@@ -785,6 +799,7 @@ public final class GameScreen extends FrameLayout implements Game.Listener {
                 Bitmap small = Ui.avatar(otherColor);
                 float s = Ui.dp(18);
                 if (small != null) {
+                    paint.setAlpha(255);
                     canvas.drawBitmap(small, null, new RectF(listX, y - s + Ui.dp(4), listX + s, y + Ui.dp(4)), paint);
                 }
                 paint.setTypeface(Ui.body(true));

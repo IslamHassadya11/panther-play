@@ -38,6 +38,8 @@ public final class Settings {
     public static final String BOARD_LOOK = "boardLook";
     /** The weather over the board: DAY, NIGHT, RAIN or THUNDERSTORM; DAY unless another was chosen. */
     public static final String WEATHER = "weather";
+    /** Day or night over the board; the weather can be by day or by night. */
+    public static final String TIME_OF_DAY = "timeOfDay";
     /** How fast the game is read aloud: SLOW, NORMAL or FAST; NORMAL unless another one was chosen. */
     public static final String READ_SPEED = "readSpeed";
     /** How loud the sound effects are, 0 (silent) to 1. */

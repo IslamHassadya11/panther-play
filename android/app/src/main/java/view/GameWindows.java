@@ -70,7 +70,7 @@ public final class GameWindows {
         head.addView(StartScreens.picture(context, Ui.image("images/icons/quiz_master.png"), 56));
         LinearLayout titles = Widgets.column(context);
         titles.addView(new ComicLabel(context, Texts.upper("question.title"), 26, Ui.PINK));
-        TextView level = Widgets.label(context, Texts.get("question.level", Texts.get("level." + question.level()),
+        TextView level = Widgets.label(context, Texts.get("question.level", Texts.level(question.level()),
                 Texts.get("topic." + question.topic())), 13, true, Ui.muted());
         titles.addView(level);
         LinearLayout.LayoutParams titleParams = Widgets.share(1);
@@ -438,7 +438,7 @@ public final class GameWindows {
                 true, Ui.text());
         names.setGravity(Gravity.CENTER);
         card.addView(names, Widgets.wide(4, 4));
-        TextView about = Widgets.label(context, Texts.get("level." + level) + "  |  " + when, 14, false, Ui.muted());
+        TextView about = Widgets.label(context, Texts.level(level) + "  |  " + when, 14, false, Ui.muted());
         about.setGravity(Gravity.CENTER);
         card.addView(about, Widgets.wide(0, 10));
         Stage.Window[] window = new Stage.Window[1];

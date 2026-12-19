@@ -61,7 +61,7 @@ public final class StartScreens {
             params.setMarginStart(Ui.dp(8));
             line.addView(more, params);
         }
-        line.addView(new View(context), Widgets.share(1));
+        line.addView(Widgets.filler(context));
         if (gear != null) {
             line.addView(gear);
         }
@@ -217,7 +217,10 @@ public final class StartScreens {
             Widgets.RoundKey gear = Widgets.gear(context);
             gear.setOnClickListener(v -> listener.settingsChosen());
             column.addView(topLine(context, back, null, gear));
-            column.addView(logo(context, 120), Widgets.wide(6, 0));
+            // The logo at its own width (120), as on the computer's phone screen, not across the whole column.
+            ImageView mark = logo(context, 120);
+            ((LinearLayout.LayoutParams) mark.getLayoutParams()).topMargin = Ui.dp(6);
+            column.addView(mark);
             LinearLayout card = Widgets.card(context);
             card.addView(new Widgets.Title(context, Texts.get(create ? "login.createTitle" : "login.title"), 30),
                     Widgets.wide(0, 6));

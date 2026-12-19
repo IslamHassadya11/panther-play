@@ -152,11 +152,28 @@ final class AppController implements StartScreens.WelcomeListener, StartScreens.
     private void applySettings() {
         Texts.setLanguage(Texts.languageNamed(settings.get(Settings.LANGUAGE, "ENGLISH")));
         Ui.setDark("DARK".equals(settings.get(Settings.APPEARANCE, "LIGHT")));
+        BoardView.setLook(boardLook(), "NIGHT".equals(settings.get(Settings.TIME_OF_DAY, ""))
+                || "NIGHT".equals(settings.get(Settings.WEATHER, "")), weather());
         stage.applyDirection();
         stage.refreshLook();
         Sounds.setEffects(settings.isOn(Settings.SOUND_EFFECTS), percent(Settings.EFFECTS_VOLUME, 80));
         Sounds.setMusic(settings.isOn(Settings.MUSIC), percent(Settings.MUSIC_VOLUME, 60),
                 settings.isSwitchedOn(Settings.SHUFFLE), settings.isSwitchedOn(Settings.REPEAT));
+    }
+
+    /** @return the board look chosen in Settings, the light board unless the black one was chosen */
+    private BoardView.BoardLook boardLook() {
+        return "BLACK".equals(settings.get(Settings.BOARD_LOOK, "LIGHT")) ? BoardView.BoardLook.BLACK
+                : BoardView.BoardLook.LIGHT;
+    }
+
+    /** @return the weather chosen in Settings; clear unless another was chosen (an older Day or Night is clear) */
+    private BoardView.Weather weather() {
+        try {
+            return BoardView.Weather.valueOf(settings.get(Settings.WEATHER, "CLEAR"));
+        } catch (IllegalArgumentException e) {
+            return BoardView.Weather.CLEAR;
+        }
     }
 
     private float percent(String key, int fallback) {
@@ -494,13 +511,23 @@ final class AppController implements StartScreens.WelcomeListener, StartScreens.
                 game = SavedGame.newGame(level, mode, players, bank.questions());
             }
             SavedGame.remove(savedGameFile());
-            play(game);
+            play(game, true);
         } catch (IllegalArgumentException | IllegalStateException e) {
             GameWindows.info(stage, Texts.get("game.cannotStart", e.getMessage()), Texts.get("game.cannotStartFix"));
         }
     }
 
     private void play(Game game) {
+        play(game, false);
+    }
+
+    /**
+     * Starts a match on the game screen.
+     *
+     * @param game  the match
+     * @param intro {@code true} for a new match: the scratches, then a card for every player
+     */
+    private void play(Game game, boolean intro) {
         if (gameController != null) {
             gameController.stop();
         }
@@ -516,6 +543,9 @@ final class AppController implements StartScreens.WelcomeListener, StartScreens.
         screen.setViewMode(viewMode(), false);
         afterOverlay = null;
         stage.show(screen);
+        if (intro) {
+            screen.playIntro();
+        }
         controller.start();
     }
 

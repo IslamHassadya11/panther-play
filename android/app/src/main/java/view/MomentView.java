@@ -240,6 +240,7 @@ public final class MomentView extends View {
         float x = (float) (fromX + (restX - fromX) * easeOut(t / 0.3));
         Bitmap art = picture();
         if (art != null) {
+            paint.setAlpha(255);
             canvas.drawBitmap(art, null, new RectF(x - size / 2, restY - size / 2, x + size / 2, restY + size / 2),
                     paint);
         }

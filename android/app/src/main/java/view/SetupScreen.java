@@ -220,7 +220,7 @@ public final class SetupScreen extends LinearLayout {
                 }
             });
             fields.addView(name, Widgets.share(1));
-            color = Widgets.pill(context, "● " + Texts.get("color." + colors.get(index).name()), false);
+            color = Widgets.pill(context, "● " + Texts.color(colors.get(index)), false);
             color.setTextColor(Ui.text());
             color.setOnClickListener(v -> pickColor(this));
             LinearLayout.LayoutParams colorParams = Widgets.lp(ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -261,7 +261,7 @@ public final class SetupScreen extends LinearLayout {
             box.setColor(Ui.mix(rgb, Ui.card(), 0.8));
             box.setStroke(Ui.dp(2), Ui.ink());
             color.setBackground(box);
-            color.setText("● " + Texts.get("color." + colors.get(index).name()));
+            color.setText("● " + Texts.color(colors.get(index)));
             face.setImageBitmap(Ui.avatar(rgb));
         }
     }
@@ -326,9 +326,51 @@ public final class SetupScreen extends LinearLayout {
             grid.addView(pill, params);
         }
         card.addView(grid);
+        // Any other color, in our own PICK ANY COLOR window, as on the computer.
+        Widgets.ComicKey custom = new Widgets.ComicKey(context, Texts.upper("color.customButton"), Widgets.CYAN_BLUE)
+                .size(40, 18);
+        custom.setOnClickListener(v -> {
+            window[0].close();
+            pickAnyColor(row);
+        });
+        card.addView(custom, Widgets.wide(10, 0));
         if (stage != null) {
             window[0] = stage.open(card, null);
         }
+    }
+
+    /**
+     * Opens PICK ANY COLOR for a player: the field of shades, the rainbow bar and the panther in the chosen color, with
+     * CANCEL and OK.
+     */
+    private void pickAnyColor(Row row) {
+        Context context = getContext();
+        Stage stage = (Stage) findStage();
+        if (stage == null) {
+            return;
+        }
+        LinearLayout card = Widgets.card(context);
+        card.addView(new Widgets.Title(context, Texts.upper("color.pickAny"), 28), Widgets.wide(0, 10));
+        ColorPickerView picker = new ColorPickerView(context, Ui.solid(colors.get(row.index).rgb()));
+        card.addView(picker, Widgets.wide(0, 12));
+        LinearLayout keys = Widgets.row(context);
+        Widgets.ComicKey cancel = new Widgets.ComicKey(context, Texts.upper("common.cancel"), Widgets.LILAC)
+                .size(40, 18);
+        Widgets.ComicKey ok = new Widgets.ComicKey(context, Texts.upper("common.ok"), Widgets.PINK_PURPLE)
+                .size(40, 18);
+        keys.addView(cancel, Widgets.share(1));
+        LinearLayout.LayoutParams gap = Widgets.share(1);
+        gap.setMarginStart(Ui.dp(12));
+        keys.addView(ok, gap);
+        card.addView(keys);
+        Stage.Window window = stage.open(card, null);
+        cancel.setOnClickListener(v -> window.close());
+        ok.setOnClickListener(v -> {
+            colors.set(row.index, Player.Color.of(picker.color()));
+            row.styleColor();
+            window.close();
+            check();
+        });
     }
 
     private View findStage() {

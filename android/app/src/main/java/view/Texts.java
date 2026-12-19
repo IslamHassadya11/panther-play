@@ -132,6 +132,26 @@ public final class Texts {
     }
 
     /**
+     * @param level a level of the game
+     * @return its name in the language of the app
+     */
+    public static String level(model.Game.Level level) {
+        return get("level." + level.name());
+    }
+
+    /**
+     * @param color a piece color
+     * @return the color's name; a custom color shows its RGB code
+     */
+    public static String color(model.Player.Color color) {
+        String key = "color." + color.name();
+        if (has(key)) {
+            return get(key);
+        }
+        return get("color.custom", String.format(Locale.ROOT, "#%06X", color.rgb()));
+    }
+
+    /**
      * @param key    the key of the text
      * @param values what goes in place of {0}, {1}, ...
      * @return the text in capitals, as on the comic keys

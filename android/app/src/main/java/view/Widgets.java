@@ -80,6 +80,17 @@ public final class Widgets {
 
     /**
      * @param context the app
+     * @return empty room that takes the free width of a row and no height, so it never makes the row taller (an empty
+     *         view of its own height would fill all the height the row may take, pushing the rest of the screen away)
+     */
+    public static View filler(Context context) {
+        View filler = new View(context);
+        filler.setLayoutParams(new LinearLayout.LayoutParams(0, 0, 1));
+        return filler;
+    }
+
+    /**
+     * @param context the app
      * @return a column
      */
     public static LinearLayout column(Context context) {
@@ -512,6 +523,8 @@ public final class Widgets {
         private final List<T> values;
         private final List<TextView> pills = new ArrayList<>();
         private T chosen;
+        /** The color of the chosen key, or 0 for lilac. */
+        private int chosenColor;
         private Consumer<T> listener = value -> {
         };
 
@@ -544,6 +557,14 @@ public final class Widgets {
             listener = onChange;
         }
 
+        /**
+         * @param color the color of the chosen key from now on, or 0 for lilac
+         */
+        public void setChosenColor(int color) {
+            chosenColor = color;
+            choose(chosen, false);
+        }
+
         /** @return the chosen value */
         public T chosen() {
             return chosen;
@@ -556,7 +577,7 @@ public final class Widgets {
         public void choose(T value, boolean tell) {
             chosen = value;
             for (int i = 0; i < values.size(); i++) {
-                stylePill(pills.get(i), values.get(i).equals(value), 0);
+                stylePill(pills.get(i), values.get(i).equals(value), chosenColor);
             }
             if (tell) {
                 listener.accept(value);
@@ -702,6 +723,7 @@ public final class Widgets {
             canvas.drawCircle(getWidth() / 2f, getHeight() / 2f, r, paint);
             if (picture != null) {
                 float s = r * 1.25f;
+                paint.setAlpha(255);
                 canvas.drawBitmap(picture, null, new RectF(getWidth() / 2f - s / 2, getHeight() / 2f - s / 2,
                         getWidth() / 2f + s / 2, getHeight() / 2f + s / 2), paint);
             } else if (sign != null) {

@@ -62,7 +62,7 @@ public final class GameOverScreen extends ScrollView {
         boolean noWinner = game.ranking().isEmpty() || game.wasQuitEarly() && game.ranking().isEmpty();
         column.addView(new Burst(context, Texts.upper(noWinner ? "over.noWinner" : "over.victory")),
                 Widgets.wide(0, 4));
-        String level = Texts.get("level." + game.level());
+        String level = Texts.level(game.level());
         String line;
         if (game.winningTeam().isPresent()) {
             int team = game.winningTeam().get();
@@ -268,7 +268,7 @@ public final class GameOverScreen extends ScrollView {
             card.addView(new ComicLabel(context, Texts.get("awards." + kind).toUpperCase(Texts.locale()), 22,
                     Ui.PINK), Widgets.wide(8, 0));
             if (award.winners().isEmpty()) {
-                card.addView(Widgets.label(context, "-", 14, false, Ui.muted()));
+                card.addView(Widgets.label(context, "-", 15, true, Ui.text()));
                 continue;
             }
             List<String> names = new ArrayList<>();
@@ -448,6 +448,7 @@ public final class GameOverScreen extends ScrollView {
                 float h = Ui.dp(place == 0 ? 96 : 80);
                 if (statue != null) {
                     float sw = h * statue.getWidth() / statue.getHeight();
+                    paint.setAlpha(255);
                     canvas.drawBitmap(statue, null, new RectF(step.centerX() - sw / 2, top - h, step.centerX() + sw / 2,
                             top + Ui.dp(4)), paint);
                 }

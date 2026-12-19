@@ -107,7 +107,7 @@ public final class AdminScreens {
         int[] numbers = {easy, medium, hard};
         Game.Level[] levels = Game.Level.values();
         for (int i = 0; i < 3; i++) {
-            TextView pill = Widgets.pill(context, Texts.get("level." + levels[i]) + "  " + numbers[i], true);
+            TextView pill = Widgets.pill(context, Texts.level(levels[i]) + "  " + numbers[i], true);
             Widgets.stylePill(pill, true, InfoScreens.levelColor(levels[i]));
             LinearLayout.LayoutParams params = Widgets.lp(-2, -2);
             params.setMargins(Ui.dp(4), 0, Ui.dp(4), 0);
@@ -188,7 +188,7 @@ public final class AdminScreens {
         card.setPadding(Ui.dp(12), Ui.dp(10), Ui.dp(14), Ui.dp(14));
         LinearLayout top = Widgets.row(context);
         top.addView(Widgets.label(context, "#" + q.id(), 14, true, Ui.PURPLE));
-        TextView level = Widgets.pill(context, Texts.get("level." + q.level()), true);
+        TextView level = Widgets.pill(context, Texts.level(q.level()), true);
         level.setTextSize(12);
         Widgets.stylePill(level, true, InfoScreens.levelColor(q.level()));
         LinearLayout.LayoutParams levelParams = Widgets.lp(-2, -2);
@@ -350,7 +350,7 @@ public final class AdminScreens {
             }
             Question q = result.question().in(Texts.language().code());
             LinearLayout card = Widgets.card(context);
-            card.addView(Widgets.label(context, "#" + q.id() + "  " + Texts.get("level." + q.level()) + "  "
+            card.addView(Widgets.label(context, "#" + q.id() + "  " + Texts.level(q.level()) + "  "
                     + Texts.get("topic." + q.topic()), 12, true, Ui.muted()));
             card.addView(Widgets.label(context, q.text(), 15, true, Ui.text()), Widgets.wide(4, 4));
             for (int i = 0; i < q.answers().size(); i++) {
