@@ -322,6 +322,8 @@ public final class OnlineScreen extends FrameLayout {
                 TextView letter = Widgets.label(context, String.valueOf(code.charAt(i)), 34, true, Ui.text());
                 letter.setTypeface(Ui.comic("A"));
                 letter.setGravity(Gravity.CENTER);
+                letter.setTextAlignment(View.TEXT_ALIGNMENT_CENTER);
+                letter.setIncludeFontPadding(false);
                 letter.setBackground(new Ui.ComicDrawable(new int[]{Ui.card()}, 12, 2.5f, 4));
                 LinearLayout.LayoutParams box = Widgets.lp(Ui.dp(58), Ui.dp(64));
                 box.setMargins(Ui.dp(5), 0, Ui.dp(5), 0);
