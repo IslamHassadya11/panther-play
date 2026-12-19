@@ -1,804 +1,1430 @@
 package controller;
 
-import android.app.Activity;
-import android.content.Intent;
-import android.net.Uri;
+import model.*;
+import view.*;
 
+import swing.SwingUtilities;
+import awt.Rectangle;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.UncheckedIOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
-import java.time.Duration;
-import java.time.Instant;
-import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.time.ZoneId;
-import java.time.format.DateTimeFormatter;
-import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
-import model.Achievements;
-import model.ActivityLog;
-import model.Admin;
-import model.Game;
-import model.GameHistory;
-import model.Player;
-import model.QuestionBank;
-import model.QuestionStats;
-import model.SavedGame;
-import model.Settings;
-import view.BoardView;
-import view.GameOverScreen;
-import view.GameScreen;
-import view.GameWindows;
-import view.InfoScreens;
-import view.SetupScreen;
-import view.Sounds;
-import view.Speech;
-import view.Stage;
-import view.StartScreens;
-import view.Texts;
-import view.Ui;
-import view.Widgets;
-
 /**
- * The app on a phone, as the computer game's app controller: it opens the screens (who is playing, the admin login,
- * the main menu, NEW GAME, the game, the end of the game, the settings, the history, the achievements, the rules),
- * keeps the settings, saves and continues a game, and writes finished games to the game history. The rules of the
- * game are the model's; the screens only show them.
+ * The coordinator of the program: it starts it, creates all screens, switches between them and gives each screen to
+ * its controller. It handles the welcome screen, the main menu, Settings, the game history and the game-over screen
+ * itself; the setup screen belongs to the {@link SetupController}, the game screen to the {@link GameController} and
+ * the admin screens to the {@link AdminController}.
+ * <ul>
+ *     <li>The program opens on the welcome screen (TD-09): guests play without logging in;
+ *         the administrator logs in and additionally sees Question Management.</li>
+ *     <li>The Settings choices (appearance, language (FR-06), turn timer (FR-30), sound and the comic effects) are kept
+ *         by the model ({@link Settings}), which saves them in {@code data/settings.properties}; this controller
+ *         writes every change to the model first and then applies it to the screens.</li>
+ *     <li>Screens read their colors and texts when they are built, so changing the appearance or the language
+ *         rebuilds the window; a running match moves to the rebuilt window.</li>
+ *     <li>Finished games are saved to the game history (FR-56, FR-69) and shown newest first (FR-57). Test games of
+ *         the admin's test mode are never saved (NFR-30).</li>
+ * </ul>
+ * Singleton: the program has exactly one application controller.
  */
-final class AppController implements StartScreens.WelcomeListener, StartScreens.MenuListener,
-        StartScreens.LoginListener, SetupScreen.Listener, InfoScreens.SettingsListener, GameOverScreen.Listener {
+public final class AppController implements WelcomePanel.Listener, MenuPanel.Listener,
+        SettingsPanel.Listener, HistoryPanel.Listener, GameOverPanel.Listener {
 
-    /** Code of the file chooser for a question file to import. */
-    static final int IMPORT_REQUEST = 41;
+    /** How many players the "hall of fame" of the main menu shows. */
+    private static final int HALL_OF_FAME_PLACES = 3;
 
-    private final Activity activity;
-    private final Stage stage;
-    private final Path data;
-    private final Settings settings;
-    private final Admin admin;
-    private final GameHistory history;
-    private final Achievements achievements;
-    private final QuestionStats questionStats;
-    private final ActivityLog activityLog;
-    private final AdminController adminController;
+    /**
+     * The screens of the program. This controller shows one of them at a time in the main window.
+     */
+    enum Screen {
+        /** The welcome screen: continue as a guest or log in as the admin. */
+        WELCOME,
+        /** The main menu. */
+        MENU,
+        /** The setup of a new game: players, names, colors and level. */
+        SETUP,
+        /** The game screen with the board. */
+        GAME,
+        /** The game-over screen with the ranking and the statistics. */
+        GAME_OVER,
+        /** The game history. */
+        HISTORY,
+        /** The login of the admin. */
+        ADMIN_LOGIN,
+        /** Question Management. */
+        ADMIN_HOME,
+        /** Edit Profile of the admin. */
+        PROFILE,
+        /** The settings. */
+        SETTINGS,
+        /** Play Online: create or join a room and wait for the start. */
+        ONLINE
+    }
+
+    private static AppController uniqueInstance;
+
+    /** The controllers this one works with; it connects all of them when it is built. */
+    private AdminController adminController;
     private GameController gameController;
-    private Runnable afterOverlay;
-    private boolean testGame;
+    private SetupController setupController;
+    private TestModeController testModeController;
+    private OnlineController onlineController;
+
+    /** Finished games and the next game ID (FR-56, FR-69). */
+    private final GameHistory history = new GameHistory(Settings.dataDirectory());
+    /** The achievements of the players, kept between games (F24). */
+    private final Achievements achievements = new Achievements(Settings.dataDirectory());
+    /** The tutorial (round 2, F20). */
+    private final TutorialController tutorial = new TutorialController(this);
 
     /**
-     * @param activity the activity of the app
-     * @param stage    its one window
-     * @param data     the folder of the app's data
+     * The Settings choices of the players. This object of the model is their one owner: a change is written here
+     * first and then shown on the screens, and it is what is saved.
      */
-    AppController(Activity activity, Stage stage, Path data) {
-        this.activity = activity;
-        this.stage = stage;
-        this.data = data;
-        this.settings = Settings.load(data);
-        this.admin = new Admin(data);
-        this.history = new GameHistory(data);
-        this.achievements = new Achievements(data);
-        this.questionStats = new QuestionStats(data);
-        this.activityLog = new ActivityLog(data);
-        this.adminController = new AdminController(this, admin, activityLog, questionStats);
-        applySettings();
-    }
+    private Settings choices = Settings.load(Settings.dataDirectory());
 
-    /** @return the window of the app */
-    Stage stage() {
-        return stage;
-    }
+    private MainFrame frame;
+    private SettingsPanel settings;
+    private WelcomePanel welcome;
+    private MenuPanel menu;
+    private SetupPanel setup;
+    private GamePanel gamePanel;
+    private GameOverPanel gameOverPanel;
+    private HistoryPanel historyPanel;
+    private AdminLoginPanel adminLogin;
+    private AdminHomePanel adminHome;
+    private ProfilePanel profile;
+    private OnlinePanel onlinePanel;
 
-    /** @return the activity, for the file chooser */
-    Activity activity() {
-        return activity;
-    }
+    /** The screen on display. */
+    private Screen currentScreen;
+    /** The match shown on the game-over screen, for its awards. */
+    private Game finishedMatch;
+    /** The screen Settings returns to (the welcome screen or the main menu). */
+    private Screen screenBeforeSettings = Screen.MENU;
 
-    /** Opens the first screen: who is playing today. */
-    void start() {
-        admin.ensureDefaultAccount();
-        int place = 0;
-        int song = 0;
-        try {
-            String[] saved = settings.get(Settings.MUSIC_PLACE, "0:0").split(":");
-            song = Integer.parseInt(saved[0]);
-            place = Integer.parseInt(saved[1]);
-        } catch (RuntimeException ignored) {
-            // From the first song.
-        }
-        if (settings.isOn(Settings.MUSIC)) {
-            Sounds.goOn(song, place);
-        }
-        showWelcome();
-    }
-
-    /** Keeps where the song stopped, so it goes on from there next time. */
-    void rememberMusic() {
-        settings.set(Settings.MUSIC_PLACE, Math.max(0, Sounds.currentIndex()) + ":" + Sounds.position());
-        settings.save();
+    /**
+     * Use {@link #instance()}.
+     */
+    private AppController() {
     }
 
     /**
-     * The back key of the phone.
+     * @return the one application controller of the program
+     */
+    public static synchronized AppController instance() {
+        if (uniqueInstance == null) {
+            uniqueInstance = new AppController();
+            uniqueInstance.connectControllers();
+        }
+        return uniqueInstance;
+    }
+
+    /**
+     * Hands every controller the controllers it works with. This is done once, when the application controller is
+     * built, so afterwards no controller has to look another one up: each one keeps what it was handed.
+     */
+    private void connectControllers() {
+        adminController = AdminController.instance();
+        gameController = GameController.instance();
+        setupController = SetupController.instance();
+        testModeController = TestModeController.instance();
+        adminController.connect(this);
+        gameController.connect(this, testModeController);
+        setupController.connect(this, adminController);
+        testModeController.connect(this, adminController, gameController);
+        onlineController = OnlineController.instance();
+        onlineController.connect(this, gameController);
+    }
+
+    /**
+     * Starts the program on the Swing event thread: applies the saved settings, builds the window and shows the
+     * welcome screen. Unexpected errors are shown in a window instead of crashing (NFR-24).
      *
-     * @return {@code true} if it was used
+     * @param args not used
      */
-    boolean back() {
-        if (stage.back()) {
-            return true;
-        }
-        if (afterOverlay != null) {
-            Runnable back = afterOverlay;
-            afterOverlay = null;
-            back.run();
-            return true;
-        }
-        if (gameController != null && gameController.isRunning()) {
-            quitGameRequested();
-            return true;
-        }
-        return false;
+    public static void main(String[] args) {
+        Thread.setDefaultUncaughtExceptionHandler((thread, error) -> {
+            if (isTextLayoutGlitch(error)) {
+                // A known Java bug when it measures Hebrew or Arabic text: only that one drawing is skipped and the
+                // program goes on normally, so the player is not bothered with it.
+                return;
+            }
+            SwingUtilities.invokeLater(() -> Popups.Message.unexpectedError(null, error));
+        });
+        SwingUtilities.invokeLater(() -> instance().start());
     }
 
-    // ------------------------------------------------------------------ settings
+    /**
+     * Applies the look and the saved settings, builds the window with all its screens and shows the welcome screen.
+     * Must run on the Swing event thread.
+     */
+    void start() {
+        Theme.setUp();
+        // Every window and pop-up stays on the free part of the user's screen (never under the taskbar).
+        Widgets.ScreenFit.watchAllWindows();
+        loadSettings();
+        // F2 on any screen switches reading aloud on or off, so a player who cannot see can switch it on alone.
+        FocusReader.install(() -> {
+            readAloudChanged(!Speech.isOn());
+            settings.showReadAloud(Speech.isOn());
+        });
+        Security.warmUpHashing();
+        Assets.Sound.preload();
+        buildScreens();
+        startProgram();
+    }
 
-    private void applySettings() {
-        Texts.setLanguage(Texts.languageNamed(settings.get(Settings.LANGUAGE, "ENGLISH")));
-        Ui.setDark("DARK".equals(settings.get(Settings.APPEARANCE, "LIGHT")));
-        BoardView.setMinimap("FLAT".equals(settings.get(Settings.MINIMAP, "ROUND")) ? BoardView.MinimapStyle.FLAT
-                : BoardView.MinimapStyle.ROUND);
-        BoardView.setLook(boardLook(), "NIGHT".equals(settings.get(Settings.TIME_OF_DAY, ""))
-                || "NIGHT".equals(settings.get(Settings.WEATHER, "")), weather());
-        stage.applyDirection();
-        stage.refreshLook();
-        Sounds.setEffects(settings.isOn(Settings.SOUND_EFFECTS), percent(Settings.EFFECTS_VOLUME, 80));
+    /**
+     * @param error an error nobody caught
+     * @return {@code true} for the Java text-layout bug "TextHitInfo is out of range", which Java's own text views can
+     *         throw while measuring right-to-left text; it never affects the game
+     */
+    private static boolean isTextLayoutGlitch(Throwable error) {
+        return error instanceof IllegalArgumentException && error.getMessage() != null
+                && error.getMessage().contains("TextHitInfo");
+    }
+
+    /**
+     * Creates the window and all screens and connects every screen to its controller. Must run on the Swing event
+     * thread, after the settings were applied, because the screens read their colors and texts when they are built.
+     */
+    private void buildScreens() {
+        frame = new MainFrame();
+        settings = new SettingsPanel(choices.isOn(Settings.TURN_TIMER), choices.isOn(Settings.COMIC_EFFECTS));
+        welcome = new WelcomePanel();
+        menu = new MenuPanel();
+        // The Rules window offers the tutorial while no game is being played (round 2).
+        Popups.Rules.offerTutorial(() -> !gameController.isRunning(), this::startTutorial);
+        // Continue Game goes on with a game saved with Save and quit; it is there only while there is one (F11).
+        menu.setCanContinue(SavedGame.exists(savedGameFile()));
+        setup = new SetupPanel();
+        gamePanel = new GamePanel();
+        // The keys of the music bar (F12), in the game and under the menu of the phone screen.
+        view.MusicBar.Listener musicKeys = new view.MusicBar.Listener() {
+            @Override
+            public void previousChosen() {
+                Assets.Sound.previous();
+            }
+
+            @Override
+            public void pauseChosen() {
+                Assets.Sound.togglePause();
+            }
+
+            @Override
+            public void nextChosen() {
+                Assets.Sound.next();
+            }
+        };
+        gamePanel.setMusicListener(musicKeys);
+        menu.setMusicListener(musicKeys);
+        gamePanel.setBoardView(savedBoardView());
+        gamePanel.setOnBoardView(mode -> remember(Settings.BOARD_VIEW, mode.name()));
+        gameOverPanel = new GameOverPanel();
+        historyPanel = new HistoryPanel();
+        adminLogin = new AdminLoginPanel();
+        adminHome = new AdminHomePanel();
+        profile = new ProfilePanel();
+        onlinePanel = new OnlinePanel();
+        frame.addScreen(Screen.ONLINE.name(), Widgets.scrollWhenSmall(onlinePanel));
+        frame.addScreen(Screen.SETTINGS.name(), Widgets.scrollWhenSmall(settings));
+        frame.addScreen(Screen.WELCOME.name(), Widgets.scrollWhenSmall(welcome));
+        frame.addScreen(Screen.MENU.name(), menu);
+        frame.addScreen(Screen.SETUP.name(), Widgets.scrollWhenSmall(setup));
+        frame.addScreen(Screen.GAME.name(), gamePanel);
+        frame.addScreen(Screen.GAME_OVER.name(), Widgets.scrollWhenSmall(gameOverPanel, true));
+        frame.addScreen(Screen.HISTORY.name(), historyPanel);
+        frame.addScreen(Screen.ADMIN_LOGIN.name(), Widgets.scrollWhenSmall(adminLogin));
+        frame.addScreen(Screen.ADMIN_HOME.name(), adminHome);
+        frame.addScreen(Screen.PROFILE.name(), Widgets.scrollWhenSmall(profile));
+        welcome.setListener(this);
+        menu.setListener(this);
+        settings.setListener(this);
+        historyPanel.setListener(this);
+        gameOverPanel.setListener(this);
+        setupController.setScreen(setup);
+        gamePanel.setListener(gameController);
+        adminController.setScreens(adminLogin, adminHome, profile);
+        onlineController.setScreen(onlinePanel);
+        applyAppearance();
+        frame.setOnCloseRequested(this::exitRequested);
+        frame.setOnSettings(this::settingsChosen);
+        Assets.Texts.applyOrientation(frame);
+    }
+
+    /**
+     * @return the window of the program
+     */
+    MainFrame frame() {
+        return frame;
+    }
+
+    /**
+     * @return the statistics of the questions, in which the answers of the players are counted
+     */
+    QuestionStats questionStats() {
+        return adminController.questionStats();
+    }
+
+    /**
+     * @return the screen on display
+     */
+    Screen currentScreen() {
+        return currentScreen;
+    }
+
+    /**
+     * Opens the window filling the whole screen, on the welcome screen (TD-09).
+     */
+    private void startProgram() {
+        showScreen(Screen.WELCOME);
+        // The free part of the screen the user has now (whatever its size), then maximized to fill it.
+        frame.setBounds(Widgets.ScreenFit.usableArea(null));
+        frame.setExtendedState(awt.Frame.MAXIMIZED_BOTH);
+        frame.setVisible(true);
+    }
+
+    // ------------------------------------------------------------------ settings (FR-06, FR-30, TD-11)
+
+    /**
+     * Reads the Settings choices of an earlier run (appearance, language, turn timer, sound, comic effects) into the
+     * model and applies them, so the game opens the way the players left it. Must run before the screens are built,
+     * because they read their colors and texts when they are created. Without a saved choice, or if the file cannot
+     * be read, the game opens in light mode, in English, with the timer on.
+     */
+    private void loadSettings() {
+        choices = Settings.load(Settings.dataDirectory());
         try {
-            Sounds.setSource(Sounds.Source.valueOf(settings.get(Settings.MUSIC_SOURCE, "SOUNDTRACK")));
-        } catch (IllegalArgumentException e) {
-            Sounds.setSource(Sounds.Source.SOUNDTRACK);
+            Theme.apply(Theme.Mode.valueOf(choices.get(Settings.APPEARANCE, Theme.Mode.LIGHT.name())));
+        } catch (IllegalArgumentException ignored) {
+            // An unknown value keeps light mode.
         }
-        Speech.set(settings.isSwitchedOn(Settings.READ_ALOUD), settings.get(Settings.READ_SPEED, "NORMAL"));
-        Sounds.setMusic(settings.isOn(Settings.MUSIC), percent(Settings.MUSIC_VOLUME, 60),
-                settings.isSwitchedOn(Settings.SHUFFLE), settings.isSwitchedOn(Settings.REPEAT));
-    }
-
-    /** @return the board look chosen in Settings, the light board unless the black one was chosen */
-    private BoardView.BoardLook boardLook() {
-        return "BLACK".equals(settings.get(Settings.BOARD_LOOK, "LIGHT")) ? BoardView.BoardLook.BLACK
-                : BoardView.BoardLook.LIGHT;
-    }
-
-    /** @return the weather chosen in Settings; clear unless another was chosen (an older Day or Night is clear) */
-    private BoardView.Weather weather() {
         try {
-            return BoardView.Weather.valueOf(settings.get(Settings.WEATHER, "CLEAR"));
-        } catch (IllegalArgumentException e) {
-            return BoardView.Weather.CLEAR;
+            Assets.Texts.setLanguage(Assets.Texts.Language.valueOf(
+                    choices.get(Settings.LANGUAGE, Assets.Texts.Language.ENGLISH.name())));
+        } catch (IllegalArgumentException ignored) {
+            // Unknown value: keep English.
         }
-    }
-
-    private float percent(String key, int fallback) {
+        Assets.Sound.setEffectsOn(choices.isOn(Settings.SOUND_EFFECTS));
+        Assets.Sound.setMusicOn(choices.isOn(Settings.MUSIC));
+        Assets.Sound.setEffectsVolume(choices.isOn(Settings.SOUND_EFFECTS)
+                ? number(Settings.EFFECTS_VOLUME, 1, 0, 1) : 0);
+        Assets.Sound.setMusicVolume(choices.isOn(Settings.MUSIC) ? number(Settings.MUSIC_VOLUME, 1, 0, 1) : 0);
+        Theme.Motion.setSpeed(number(Settings.ANIMATION_SPEED, 1, 0, 1.5));
+        Theme.Motion.setShake(!"false".equals(choices.get(Settings.SCREEN_SHAKE, "true")));
+        Assets.Sound.setShuffle("true".equals(choices.get(Settings.SHUFFLE, "false")));
+        Assets.Sound.setRepeat("true".equals(choices.get(Settings.REPEAT, "false")));
+        // The game's own soundtrack: the songs of the music folder (F18).
+        Assets.Sound.setSongs(SongList.read(SongList.folder()));
         try {
-            return Math.max(0, Math.min(100, Integer.parseInt(settings.get(key, String.valueOf(fallback))))) / 100f;
-        } catch (NumberFormatException e) {
-            return fallback / 100f;
+            Assets.Sound.setSource(Assets.Sound.Source.valueOf(choices.get(Settings.MUSIC_SOURCE,
+                    Assets.Sound.Source.SOUNDTRACK.name())));
+        } catch (IllegalArgumentException ignored) {
+            // An unknown value keeps the soundtrack.
+        }
+        // The song that played when the game closed goes on from where it stopped.
+        String place = choices.get(Settings.MUSIC_PLACE, "");
+        int bar = place.lastIndexOf('|');
+        if (bar > 0) {
+            try {
+                Assets.Sound.goOnFrom(new Assets.Sound.Place(place.substring(0, bar),
+                        Long.parseLong(place.substring(bar + 1).strip())));
+            } catch (NumberFormatException ignored) {
+                // A place that cannot be read: the music starts from its first song.
+            }
+        }
+        try {
+            Theme.setBackdrop(Theme.Backdrop.valueOf(choices.get(Settings.BACKGROUND, Theme.Backdrop.AURORA.name())));
+        } catch (IllegalArgumentException ignored) {
+            // Unknown value: keep the aurora.
+        }
+        Theme.setColorHelp(choices.isSwitchedOn(Settings.COLOR_HELP));
+        Speech.setOn(choices.isSwitchedOn(Settings.READ_ALOUD));
+        Speech.setRate(Speech.rateOf(choices.get(Settings.READ_SPEED, Speech.Speed.NORMAL.name())));
+        BoardPanel.setMinimap(BoardPanel.MinimapStyle.FLAT.name().equals(choices.get(Settings.MINIMAP, ""))
+                ? BoardPanel.MinimapStyle.FLAT : BoardPanel.MinimapStyle.ROUND);
+        BoardPanel.setBoardLook(BoardPanel.BoardLook.BLACK.name().equals(choices.get(Settings.BOARD_LOOK, ""))
+                ? BoardPanel.BoardLook.BLACK : BoardPanel.BoardLook.LIGHT);
+        // The weather was one choice (Day, Night, Rain, Thunderstorm); now day or night is a choice of its own.
+        String weather = choices.get(Settings.WEATHER, BoardPanel.Weather.CLEAR.name());
+        BoardPanel.setNight("NIGHT".equals(choices.get(Settings.TIME_OF_DAY, "")) || "NIGHT".equals(weather));
+        try {
+            BoardPanel.setWeather(BoardPanel.Weather.valueOf(weather));
+        } catch (IllegalArgumentException ignored) {
+            BoardPanel.setWeather(BoardPanel.Weather.CLEAR);
+        }
+        // Every choice is written out in full, so a missing or unknown value becomes the one that is shown.
+        choices.set(Settings.APPEARANCE, Theme.mode().name());
+        choices.set(Settings.LANGUAGE, Assets.Texts.language().name());
+        choices.set(Settings.TURN_TIMER, choices.isOn(Settings.TURN_TIMER));
+        choices.set(Settings.SOUND_EFFECTS, choices.isOn(Settings.SOUND_EFFECTS));
+        choices.set(Settings.MUSIC, choices.isOn(Settings.MUSIC));
+        choices.set(Settings.COMIC_EFFECTS, choices.isOn(Settings.COMIC_EFFECTS));
+        choices.set(Settings.BACKGROUND, Theme.backdrop().name());
+        choices.set(Settings.COLOR_HELP, Theme.colorHelp());
+        choices.set(Settings.READ_ALOUD, Speech.isOn());
+        choices.set(Settings.READ_SPEED, String.valueOf(Speech.rate()));
+        choices.set(Settings.MINIMAP, BoardPanel.minimap().name());
+        choices.set(Settings.BOARD_LOOK, BoardPanel.boardLook().name());
+        choices.set(Settings.WEATHER, BoardPanel.weather().name());
+        choices.set(Settings.TIME_OF_DAY, BoardPanel.isNight() ? "NIGHT" : "DAY");
+    }
+
+    /**
+     * Remembers one Settings choice: the model keeps it and saves it in the data folder next to the program
+     * (NFR-39). Failing to save is not an error for the player; the choice then simply lasts until the program is
+     * closed.
+     *
+     * @param name  the name of the choice, one of the names of {@link Settings}
+     * @param value the chosen value
+     */
+    private void remember(String name, String value) {
+        choices.set(name, value);
+        choices.save();
+    }
+
+    /**
+     * Remembers a Settings choice that is on or off, like {@link #remember(String, String)}.
+     *
+     * @param name the name of the choice, one of the names of {@link Settings}
+     * @param on   the chosen value
+     */
+    private void remember(String name, boolean on) {
+        choices.set(name, on);
+        choices.save();
+    }
+
+    /**
+     * Shows a screen and its music (see {@link #musicFor}). The Settings gear floats over every screen except Settings
+     * itself.
+     */
+    private void showScreen(Screen screen) {
+        showScreen(screen, true);
+    }
+
+    /**
+     * The music of a screen:
+     * <ul>
+     *     <li>outside a match, every screen plays the one default theme, "Night Panther";</li>
+     *     <li>during a match the game screen plays the theme of its level: Easy, Medium and Hard each have their own;</li>
+     *     <li>Settings (and the Rules window opened from it or from the game) keeps the theme of the running match,
+     *         so opening them while playing does not change the music;</li>
+     *     <li>the game-over screen starts quiet, so the winner's fanfare is heard; then the default theme returns.</li>
+     * </ul>
+     *
+     * @param screen       the screen that is shown
+     * @param runningLevel the level of the match on the game screen, or {@code null} when no match is running
+     * @return the theme to play, or {@code null} for silence
+     */
+    static Assets.Sound.Music musicFor(Screen screen, Game.Level runningLevel) {
+        if (screen == Screen.GAME_OVER) {
+            return null;
+        }
+        if (runningLevel != null && (screen == Screen.GAME || screen == Screen.SETTINGS)) {
+            return Assets.Sound.Music.forLevel(runningLevel);
+        }
+        return Assets.Sound.Music.MENU;
+    }
+
+    /**
+     * Shows a screen and its music, with or without the slide between screens.
+     *
+     * @param screen  the screen to show
+     * @param animate {@code false} to switch at once
+     */
+    private void showScreen(Screen screen, boolean animate) {
+        frame.showScreen(screen.name(), animate);
+        currentScreen = screen;
+        frame.setCornerButtonsVisible(screen != Screen.SETTINGS);
+        if (Speech.isOn()) {
+            readScreen(screen);
+        }
+        if (screen == Screen.MENU) {
+            refreshNews();
+            menu.setCanContinue(SavedGame.exists(savedGameFile()));
+            offerTutorialOnce();
+        }
+        Game match = screen == Screen.GAME || gameController.isRunning() ? gameController.currentGame() : null;
+        Assets.Sound.playMusic(musicFor(screen, match == null ? null : match.level()));
+        if (screen == Screen.GAME_OVER) {
+            swing.Timer afterFanfare = new swing.Timer(Assets.Sound.FANFARE_MILLIS, e -> {
+                if (currentScreen == Screen.GAME_OVER) {
+                    Assets.Sound.playMusic(Assets.Sound.Music.MENU);
+                }
+            });
+            afterFanfare.setRepeats(false);
+            afterFanfare.start();
         }
     }
 
-    private int stepMillis() {
-        switch (settings.get(Settings.ANIMATION_SPEED, "NORMAL")) {
-            case "SLOW":
-                return 260;
-            case "FAST":
-                return 80;
-            default:
-                return 150;
-        }
-    }
-
-    @Override
-    public void settingChanged(String key, String value) {
-        settings.set(key, value);
-        settings.save();
-        boolean look = key.equals(Settings.LANGUAGE) || key.equals(Settings.APPEARANCE);
-        if (key.equals(Settings.EFFECTS_VOLUME) || key.equals(Settings.MUSIC_VOLUME)) {
-            Sounds.setEffects(settings.isOn(Settings.SOUND_EFFECTS), percent(Settings.EFFECTS_VOLUME, 80));
-            Sounds.setMusic(settings.isOn(Settings.MUSIC), percent(Settings.MUSIC_VOLUME, 60),
-                    settings.isSwitchedOn(Settings.SHUFFLE), settings.isSwitchedOn(Settings.REPEAT));
+    /**
+     * Reads the name of a screen aloud and puts the keyboard focus on its first control, so a player who cannot see knows
+     * where they are and can go on with Tab. The game screen reads the match itself and is played with its keys.
+     */
+    private void readScreen(Screen screen) {
+        if (screen == Screen.GAME) {
             return;
         }
-        applySettings();
-        if (gameController != null && key.equals(Settings.TURN_TIMER)) {
-            gameController.setTimerEnabled(settings.isOn(Settings.TURN_TIMER));
-        }
-        if (look) {
-            // The screen is built again in the new language or look.
-            showSettings();
-        }
-    }
-
-    @Override
-    public void songChosen(int index) {
-        if (!settings.isOn(Settings.MUSIC)) {
-            settingChanged(Settings.MUSIC, "true");
-        }
-        Sounds.playSong(index);
-    }
-
-    @Override
-    public void rulesChosen() {
-        Runnable back = afterOverlay;
-        showOverlay(InfoScreens.rules(activity, null, this::showSettingsAgain), back);
-    }
-
-    private void showSettingsAgain() {
-        showSettings();
-    }
-
-    @Override
-    public void backChosen() {
-        if (afterOverlay != null) {
-            Runnable back = afterOverlay;
-            afterOverlay = null;
-            back.run();
+        String title = switch (screen) {
+            case WELCOME -> "welcome.who";
+            case MENU -> "admin.mainMenu";
+            case SETUP -> "setup.title";
+            case GAME_OVER -> "game.over";
+            case HISTORY -> "history.title";
+            case ADMIN_LOGIN -> "login.title";
+            case ADMIN_HOME -> "admin.title";
+            case PROFILE -> "profile.title";
+            case SETTINGS -> "settings.title";
+            case ONLINE -> "online.title";
+            case GAME -> "app.window";
+        };
+        if (screen == Screen.GAME_OVER) {
+            // The narrator of the match just read the result: the screen does not interrupt it.
+            Speech.announceNext(() -> Assets.Texts.get("read.tab"));
         } else {
-            showMenu();
+            Speech.announce(() -> Assets.Texts.get(title) + ". " + Assets.Texts.get("read.tab"));
         }
+        SwingUtilities.invokeLater(() -> frame.focusFirstControl());
     }
 
-    /** Opens the settings from the menu or the welcome screen. */
-    private void showSettings() {
-        Runnable back = afterOverlay != null ? afterOverlay : this::showStartAgain;
-        afterOverlay = null;
-        showOverlay(InfoScreens.settings(activity, settings, this), back);
+    /**
+     * Opens the main menu for a guest or the logged-in admin; admin-only items are shown only to the admin.
+     */
+    void openMenu() {
+        refreshSession();
+        showScreen(Screen.MENU);
     }
 
-    private void showStartAgain() {
-        if (gameController != null && gameController.isRunning()) {
-            resumeGameScreen();
-        } else if (admin.role() == null) {
-            showWelcome();
-        } else {
-            showMenu();
+    /**
+     * Opens the main menu at once, without the slide between screens: right after the admin logged in, so the login
+     * feels instant.
+     */
+    void openMenuInstantly() {
+        refreshSession();
+        showScreen(Screen.MENU, false);
+    }
+
+    /**
+     * Shows the main menu.
+     */
+    void showMenu() {
+        showScreen(Screen.MENU);
+    }
+
+    /**
+     * Shows the welcome screen.
+     */
+    void showWelcome() {
+        showScreen(Screen.WELCOME);
+    }
+
+    /**
+     * Shows the admin login screen.
+     */
+    void showAdminLogin() {
+        showScreen(Screen.ADMIN_LOGIN);
+    }
+
+    /**
+     * Shows question management.
+     */
+    void showAdminHome() {
+        showScreen(Screen.ADMIN_HOME);
+    }
+
+    /**
+     * Shows Edit Profile.
+     */
+    void showProfile() {
+        showScreen(Screen.PROFILE);
+    }
+
+    /**
+     * Shows on the main menu who is using the program, e.g. after the admin changed the username.
+     */
+    void refreshSession() {
+        Admin admin = adminController.admin();
+        menu.showSession(admin.isAdmin(), admin.username().orElse(""));
+    }
+
+    /**
+     * Gives the game screen the comic effects setting and remembers it.
+     */
+    private void applyAppearance() {
+        gamePanel.applyAppearance(choices.isOn(Settings.COMIC_EFFECTS));
+        choices.save();
+    }
+
+    /**
+     * Rules on the game screen while no match runs.
+     */
+    void showGameRules() {
+        gamePanel.showRules();
+    }
+
+    /**
+     * Screens read their colors and texts when they are built, so the window is rebuilt at the same position and for
+     * the same user, and it reopens on Settings. A running match (Settings opened from the game) moves to the rebuilt
+     * game screen and continues there when Settings is closed.
+     */
+    private void rebuildScreens() {
+        MainFrame old = frame;
+        Rectangle bounds = old.getBounds();
+        int state = old.getExtendedState();
+        boolean running = gameController.isRunning();
+        if (!running) {
+            gameController.stop();
         }
+        buildScreens();
+        frame.setBounds(bounds);
+        frame.setExtendedState(state);
+        Admin admin = adminController.admin();
+        menu.showSession(admin.isAdmin(), admin.username().orElse(""));
+        if (running) {
+            gameController.moveToPanel(gamePanel);
+            gameController.setPaused(true);
+        }
+        showScreen(Screen.SETTINGS);
+        frame.setVisible(true);
+        Theme.Motion.unsubscribeWithin(old);
+        old.dispose();
+        gameController.oldScreenClosed();
     }
 
-    private void showOverlay(android.view.View screen, Runnable back) {
-        stage.show(screen);
-        afterOverlay = back;
-    }
+    // ------------------------------------------------------------------ welcome screen
 
-    // ------------------------------------------------------------------ welcome and login
-
-    private void showWelcome() {
-        afterOverlay = null;
-        stage.show(StartScreens.welcome(activity, this));
-    }
-
+    /**
+     * A guest plays without logging in.
+     */
     @Override
     public void guestChosen() {
-        admin.enterAsGuest();
-        showMenu();
+        adminController.admin().enterAsGuest();
+        openMenu();
     }
 
+    /**
+     * The administrator wants to log in.
+     */
     @Override
-    public void adminChosen() {
-        admin.ensureDefaultAccount();
-        stage.show(new StartScreens.Login(activity, !admin.hasAccount(), this));
-        afterOverlay = this::showWelcome;
+    public void adminLoginChosen() {
+        adminController.openLogin();
     }
 
+    /**
+     * The Settings gear in the top corner of every screen: opens Settings, and Back returns to that screen. During a
+     * match the turn timer waits while Settings is open.
+     */
+    void settingsChosen() {
+        if (currentScreen == Screen.SETTINGS) {
+            return;
+        }
+        screenBeforeSettings = currentScreen;
+        if (currentScreen == Screen.GAME) {
+            gameController.setPaused(true);
+        }
+        showScreen(Screen.SETTINGS);
+    }
+
+    /**
+     * Exit button or window close: asks for confirmation while a game is running (FR-03), then closes the program.
+     */
     @Override
     public void exitChosen() {
-        rememberMusic();
-        activity.finishAffinity();
-    }
-
-    @Override
-    public void settingsChosen() {
-        afterOverlay = null;
-        showSettings();
-    }
-
-    @Override
-    public void loginRequested(String username, char[] password) {
-        StartScreens.Login screen = (StartScreens.Login) stage.screen();
-        screen.showMessage(Texts.get("login.checking"));
-        android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
-        boolean creating = !admin.hasAccount();
-        // The password check takes a moment on a phone, so it runs away from the screen.
-        new Thread(() -> {
-            List<model.Security.Problem> problems = List.of();
-            Admin.LoginResult result = null;
-            try {
-                if (creating) {
-                    char[] repeat = password.clone();
-                    problems = admin.createAccount(username, password, repeat);
-                    Arrays.fill(repeat, '\0');
-                } else {
-                    result = admin.login(username, password);
-                }
-            } finally {
-                Arrays.fill(password, '\0');
-            }
-            List<model.Security.Problem> found = problems;
-            Admin.LoginResult checked = result;
-            main.post(() -> loginChecked(screen, username, creating, found, checked));
-        }).start();
-    }
-
-    private void loginChecked(StartScreens.Login screen, String username, boolean created,
-                              List<model.Security.Problem> problems, Admin.LoginResult result) {
-        if (stage.screen() != screen) {
-            return;
-        }
-        if (created) {
-            if (problems.isEmpty()) {
-                activityLog.record(ActivityLog.Kind.ACCOUNT_CREATED, username);
-                showMenu();
-            } else {
-                screen.showMessage(Texts.get("account.problem." + problems.get(0).name()));
-            }
-            return;
-        }
-        switch (result.status()) {
-            case SUCCESS:
-                activityLog.record(ActivityLog.Kind.LOGIN, admin.username().orElse(username));
-                showMenu();
-                break;
-            case FAILED:
-                activityLog.record(ActivityLog.Kind.LOGIN_FAILED, username);
-                screen.showMessage(Texts.get("login.failed") + (result.waitSeconds() > 0
-                        ? " " + Texts.get("login.wait", result.waitSeconds()) : ""));
-                screen.clearPassword();
-                break;
-            case LOCKED:
-                activityLog.record(ActivityLog.Kind.LOGIN_BLOCKED, username);
-                screen.showMessage(Texts.get("login.locked") + " " + Texts.get("login.wait", result.waitSeconds()));
-                break;
-            default:
-                activityLog.record(ActivityLog.Kind.LOGIN_TAMPERED);
-                screen.showMessage(Texts.get("login.tampered"));
-                break;
-        }
+        exitRequested();
     }
 
     // ------------------------------------------------------------------ main menu
 
-    void showMenu() {
-        Sounds.setScreenTheme(Sounds.Music.MENU);
-        afterOverlay = null;
-        String name = admin.isAdmin() ? admin.username().orElse("admin") : null;
-        stage.show(StartScreens.menu(activity, name, SavedGame.exists(savedGameFile()), this));
-        offerTutorialOnce();
-    }
-
-    private Path savedGameFile() {
-        return data.resolve(SavedGame.FILE_NAME);
-    }
-
-    @Override
-    public void newGameChosen() {
-        testGame = false;
-        showSetup();
-    }
-
-    private void showSetup() {
-        QuestionBank bank = QuestionBank.instance();
-        List<Game.Level> playable = new ArrayList<>();
-        for (Game.Level level : Game.Level.values()) {
-            if (bank.canPlay(level)) {
-                playable.add(level);
-            }
-        }
-        stage.show(new SetupScreen(activity, playable, this));
-        afterOverlay = this::showMenu;
-    }
-
+    /**
+     * Continue Game: shows the saved game (its players, level, when it was saved and its board) and, after Continue,
+     * goes on with it where it was left (F11). The saved game is then removed, so the same game is not continued
+     * twice; Save and quit saves it again. A saved game that cannot be opened is removed, and a window says so.
+     */
     @Override
     public void continueChosen() {
-        Optional<SavedGame> saved = SavedGame.open(savedGameFile());
-        if (saved.isEmpty()) {
-            SavedGame.remove(savedGameFile());
-            GameWindows.info(stage, Texts.get("save.cannotOpen"), Texts.get("save.cannotOpenFix"));
-            showMenu();
+        Path file = savedGameFile();
+        Optional<SavedGame> saved = SavedGame.open(file);
+        Game shown;
+        try {
+            shown = saved.orElseThrow(() -> new IllegalStateException("No saved game")).rebuild();
+        } catch (IllegalStateException ex) {
+            SavedGame.remove(file);
+            menu.setCanContinue(false);
+            Popups.Message.error(frame, Assets.Texts.get("save.cannotOpen"), Assets.Texts.get("save.cannotOpenFix"));
             return;
         }
-        SavedGame.Summary summary = saved.get().summary();
-        GameWindows.continueGame(stage, summary.players(), summary.level(), when(summary.savedAt()), () -> {
-            try {
-                Game game = saved.get().rebuild();
-                SavedGame.remove(savedGameFile());
-                play(game);
-            } catch (RuntimeException e) {
-                SavedGame.remove(savedGameFile());
-                GameWindows.info(stage, Texts.get("save.cannotOpen"), Texts.get("save.cannotOpenFix"));
-                showMenu();
-            }
-        });
+        SavedGame.Summary about = saved.get().summary();
+        if (!SaveWindows.askContinue(frame, about.players(), about.level(), about.savedAt(), shown.state())) {
+            return;
+        }
+        // Built again, so its playing time goes on from now and not from when the window opened.
+        Game continued = saved.get().rebuild();
+        SavedGame.remove(file);
+        menu.setCanContinue(false);
+        startMatch(continued);
     }
 
-    private static String when(Instant saved) {
-        LocalDateTime at = LocalDateTime.ofInstant(saved, ZoneId.systemDefault());
-        LocalDate today = LocalDate.now();
-        if (Duration.between(saved, Instant.now()).toMinutes() < 2) {
-            return Texts.get("save.when.now");
-        }
-        if (at.toLocalDate().equals(today)) {
-            return Texts.get("save.when.today", at.format(DateTimeFormatter.ofPattern("HH:mm")));
-        }
-        if (at.toLocalDate().equals(today.minusDays(1))) {
-            return Texts.get("save.when.yesterday");
-        }
-        return Texts.get("save.when.date", at.format(DateTimeFormatter.ofPattern("dd/MM/yyyy")));
+    /**
+     * @return the file of the game saved with Save and quit
+     */
+    private static Path savedGameFile() {
+        return Settings.dataDirectory().resolve(SavedGame.FILE_NAME);
     }
 
-    @Override
-    public void onlineChosen() {
-        view.OnlineScreen screen = new view.OnlineScreen(activity, online);
-        stage.show(screen);
-        online.open(screen);
-    }
-
+    /**
+     * How to Play: the tutorial (round 2, F20).
+     */
     @Override
     public void howToPlayChosen() {
         startTutorial();
     }
 
-    /** Play Online: the rooms of the room server and the online match. */
-    private final OnlineController online = new OnlineController(this);
+    /**
+     * Starts the tutorial: its game on the game screen, in 2D, then its first step.
+     */
+    void startTutorial() {
+        Game game = tutorial.start(gamePanel);
+        int number;
+        try {
+            number = history.nextGameId();
+        } catch (UncheckedIOException ex) {
+            number = 1;
+        }
+        gameController.startTutorial(game, number, gamePanel);
+        gamePanel.setBoardView(BoardPanel.ViewMode.FLAT);
+        showScreen(Screen.GAME);
+        SwingUtilities.invokeLater(() -> gamePanel.runWhenIdle(tutorial::showFirstStep));
+    }
 
     /**
-     * Starts the online match the room started, on the game screen.
-     *
-     * @param game the match, as the room started it
-     * @return its game controller, or {@code null} if it could not get its number in the game history
+     * Skip tutorial, or the end of its last step: the tutorial and its game end, and the main menu opens.
      */
-    GameController startOnlineMatch(Game game) {
-        try {
-            play(game, false);
-            return gameController;
-        } catch (RuntimeException e) {
-            return null;
-        }
-    }
-
-    /** @param text why the online room or match was lost, and what to do */
-    void showOnlineProblem(String text) {
-        GameWindows.info(stage, Texts.get("menu.online"), text);
-    }
-
-    /** The tutorial (How to Play): a short guided game against the computer. */
-    private final TutorialController tutorial = new TutorialController(this);
-
-    /** Starts the tutorial: its game on the game screen, in 2D, then its first step. */
-    private void startTutorial() {
-        Game game = tutorial.newGame();
-        play(game, false);
-        if (stage.screen() instanceof GameScreen screen) {
-            screen.setViewMode(BoardView.ViewMode.FLAT, false);
-            screen.runWhenIdle(() -> tutorial.showFirstStep(screen));
-        }
-    }
-
-    /** Skip, or the end of the last step: the tutorial and its game end, and the main menu opens. */
-    void tutorialEnded() {
+    void tutorialSkipped() {
         tutorial.stop();
-        if (gameController != null) {
-            gameController.stop();
-            gameController = null;
-        }
-        showMenu();
+        gameController.stop();
+        gamePanel.setBoardView(savedBoardView());
+        showScreen(Screen.MENU);
     }
 
-    /** The first time the app opens, the main menu offers the tutorial once: FIRST TIME HERE? */
+    /**
+     * The first time the game opens, the main menu offers the tutorial once: FIRST TIME HERE? (round 2).
+     */
     private void offerTutorialOnce() {
-        if (settings.contains(Settings.TUTORIAL_OFFERED)) {
+        if (choices.contains(Settings.TUTORIAL_OFFERED)) {
             return;
         }
-        settings.set(Settings.TUTORIAL_OFFERED, true);
-        settings.save();
-        android.widget.LinearLayout card = view.Widgets.card(activity);
-        card.addView(new view.Widgets.Title(activity, Texts.upper("tutorial.firstTitle"), 28),
-                view.Widgets.wide(0, 6));
-        card.addView(view.Widgets.label(activity, Texts.get("tutorial.firstLine"), 15, false, view.Ui.text()),
-                view.Widgets.wide(0, 12));
-        view.Widgets.ComicKey start = new view.Widgets.ComicKey(activity, Texts.upper("tutorial.start"),
-                view.Widgets.PINK_PURPLE).size(44, 18);
-        view.Widgets.ComicKey later = new view.Widgets.ComicKey(activity, Texts.upper("tutorial.notNow"),
-                view.Widgets.LILAC).size(40, 17);
-        card.addView(start, view.Widgets.wide(0, 8));
-        card.addView(later, view.Widgets.wide(0, 0));
-        Stage.Window window = stage.open(card, null);
-        start.setOnClickListener(v -> {
-            window.close();
-            startTutorial();
+        remember(Settings.TUTORIAL_OFFERED, true);
+        SwingUtilities.invokeLater(() -> {
+            if (currentScreen == Screen.MENU && TutorialCard.askFirstTime(frame)) {
+                startTutorial();
+            }
         });
-        later.setOnClickListener(v -> window.close());
     }
 
+    /**
+     * Achievements: the achievements and the leaderboard on one page (F24). The leaderboard is built from the game
+     * history; the achievements are those of every player in it.
+     */
     @Override
     public void achievementsChosen() {
-        List<GameHistory.GameRecord> games = history.readAll().games();
-        List<Achievements.Standing> standings = Achievements.leaderboard(games);
-        Map<String, Map<Achievements.Achievement, LocalDate>> unlocked = new HashMap<>();
+        List<Achievements.Standing> standings = Achievements.leaderboard(history.readAll().games());
+        Map<String, Map<Achievements.Achievement, java.time.LocalDate>> unlocked = new HashMap<>();
         for (Achievements.Standing standing : standings) {
             unlocked.put(standing.name(), achievements.of(standing.name()));
         }
-        showOverlay(InfoScreens.achievements(activity, standings, unlocked, this::showMenu), this::showMenu);
-    }
-
-    @Override
-    public void historyChosen() {
-        showOverlay(InfoScreens.history(activity, history.readAll().games(), this::showMenu), this::showMenu);
-    }
-
-    @Override
-    public void newsChosen() {
-        List<GameHistory.GameRecord> games = history.readAll().games();
-        stage.open(StartScreens.linesCard(activity, Texts.get("news.title").toUpperCase(Texts.locale()),
-                InfoScreens.news(activity, games, GameHistory.topWinners(games, 3))), null);
-    }
-
-    @Override
-    public void questionsChosen() {
-        adminController.showQuestions();
-    }
-
-    @Override
-    public void profileChosen() {
-        adminController.showProfile();
-    }
-
-    @Override
-    public void testGameChosen() {
-        testGame = true;
-        showSetup();
-    }
-
-    @Override
-    public void logOutChosen() {
-        if (admin.isAdmin()) {
-            activityLog.record(ActivityLog.Kind.LOGOUT, admin.username().orElse(""));
-        }
-        admin.enterAsGuest();
-        showWelcome();
-    }
-
-    // ------------------------------------------------------------------ a match
-
-    @Override
-    public void startRequested(Game.Level level, Game.Mode mode, List<Player.Setup> setups) {
-        try {
-            QuestionBank bank = QuestionBank.instance();
-            if (!bank.canPlay(level)) {
-                throw new IllegalStateException(Texts.get("bank.easyOnly"));
-            }
-            List<Player.Setup> players = mode == Game.Mode.TEAMS ? Game.inTeamColors(setups) : setups;
-            Game game;
-            if (testGame && admin.isAdmin()) {
-                java.security.SecureRandom strong = new java.security.SecureRandom();
-                model.RandomGenerator rng = strong::nextLong;
-                model.Board board = model.Board.build(level, model.Board.Seat.forPlayers(players.size()), rng);
-                activityLog.record(ActivityLog.Kind.TEST_GAME, level.name(), players.size());
-                game = Game.testGame(level, board, players, model.Dice.forLevel(level, rng),
-                        new model.Dice.Boosted(rng, model.Dice.ULTRA_BOOST_FACES), bank.newDeck(rng),
-                        () -> model.Surprise.draw(rng), rng, java.time.Clock.systemUTC(), mode);
-            } else {
-                game = SavedGame.newGame(level, mode, players, bank.questions());
-            }
-            SavedGame.remove(savedGameFile());
-            play(game, true);
-        } catch (IllegalArgumentException | IllegalStateException e) {
-            GameWindows.info(stage, Texts.get("game.cannotStart", e.getMessage()), Texts.get("game.cannotStartFix"));
-        }
-    }
-
-    private void play(Game game) {
-        play(game, false);
+        AchievementsPage.show(frame, standings, unlocked);
     }
 
     /**
-     * Starts a match on the game screen.
+     * "Back" (guest) or "Log Out" (admin): back to the welcome screen.
+     */
+    @Override
+    public void logOutChosen() {
+        if (adminController.admin().isAdmin()) {
+            adminController.logoutRequested();
+        } else {
+            showScreen(Screen.WELCOME);
+        }
+    }
+
+    /**
+     * Test &amp; Debug Game on the main menu (admin only): the setup screen of a test game opens (NFR-30); its Back
+     * returns to the main menu.
+     */
+    @Override
+    public void testGameChosen() {
+        testModeController.openSetup();
+    }
+
+    /**
+     * Edit Profile (admin only): change the admin's username or password.
+     */
+    @Override
+    public void profileChosen() {
+        if (adminController.admin().isAdmin()) {
+            adminController.openProfile();
+        }
+    }
+
+    /**
+     * New Game (on the main menu or the game-over screen): the setup of a normal game opens at once, for guests and
+     * the admin alike. The admin starts a test game with Test &amp; Debug Game under Manage.
+     */
+    @Override
+    public void newGameChosen() {
+        openNormalSetup();
+    }
+
+    /**
+     * Play Online on the main menu: the screen where friends on different computers meet in a room. A match at one
+     * computer (New Game) does not need it and works without internet.
+     */
+    @Override
+    public void onlineChosen() {
+        onlineController.open();
+        showScreen(Screen.ONLINE);
+    }
+
+    /**
+     * Opens the setup screen of a normal match.
+     */
+    private void openNormalSetup() {
+        setupController.open();
+        showScreen(Screen.SETUP);
+    }
+
+    /**
+     * Opens the setup screen for a test game of the admin's test mode (NFR-30).
+     */
+    void openTestSetup() {
+        setupController.open(true);
+        showScreen(Screen.SETUP);
+    }
+
+    /**
+     * Opens the game history, newest game first (FR-57); damaged rows are skipped and counted (NFR-26).
+     */
+    @Override
+    public void historyChosen() {
+        historyPanel.setAdmin(adminController.admin().isAdmin());
+        refreshHistory();
+        showScreen(Screen.HISTORY);
+    }
+
+    /**
+     * Shows the saved games on the history screen, or that the history cannot be read.
+     */
+    private void refreshHistory() {
+        try {
+            historyPanel.showRecords(history.readAll());
+        } catch (UncheckedIOException ex) {
+            historyPanel.showReadError();
+        }
+    }
+
+    /**
+     * Export on the history screen (admin only): saves every game as a CSV file or an Excel workbook, chosen by the
+     * admin.
+     */
+    @Override
+    public void historyExportRequested() {
+        if (!adminController.admin().isAdmin()) {
+            return;
+        }
+        ImportDialog.chooseFileToSave(historyPanel, Assets.Texts.get("history.exportTitle"),
+                Assets.Texts.get("history.exportName")).ifPresent(file -> {
+            try {
+                int games = history.export(file);
+                adminController.activityLog().record(ActivityLog.Kind.HISTORY_EXPORTED, games, file.getFileName());
+                Popups.Message.info(historyPanel, Assets.Texts.get("history.exported", games, file.getFileName()));
+            } catch (IOException | UncheckedIOException e) {
+                Popups.Message.error(historyPanel, Assets.Texts.get("history.exportFailed"),
+                        Assets.Texts.get("export.failedFix"));
+            }
+        });
+    }
+
+    /**
+     * Import on the history screen (admin only): adds the games of a CSV file or Excel workbook to the history and
+     * says how many were added, already there, or could not be read.
+     */
+    @Override
+    public void historyImportRequested() {
+        if (!adminController.admin().isAdmin()) {
+            return;
+        }
+        ImportDialog.chooseFileToOpen(historyPanel, Assets.Texts.get("history.importTitle")).ifPresent(file -> {
+            try {
+                GameHistory.ImportResult result = history.importFrom(file);
+                adminController.activityLog().record(ActivityLog.Kind.HISTORY_IMPORTED, result.added(),
+                        file.getFileName());
+                refreshHistory();
+                Popups.Message.info(historyPanel, Assets.Texts.get("history.imported", result.added(),
+                        result.duplicates(), result.unreadable()));
+            } catch (GameHistory.NotAHistoryFileException e) {
+                Popups.Message.error(historyPanel, Assets.Texts.get("history.notHistory"),
+                        Assets.Texts.get("history.notHistoryFix"));
+            } catch (IOException e) {
+                Popups.Message.error(historyPanel, Assets.Texts.get("import.cannotRead"),
+                        Assets.Texts.get("import.cannotReadFix"));
+            } catch (UncheckedIOException e) {
+                Popups.Message.error(historyPanel, Assets.Texts.get("history.importFailed"),
+                        Assets.Texts.get("game.historyUnreadableFix"));
+            }
+        });
+    }
+
+    /**
+     * Admin-only area (FR-60): only for the logged-in admin, never while a match is running (NFR-30).
+     */
+    @Override
+    public void questionsChosen() {
+        Admin admin = adminController.admin();
+        if (!admin.isAdmin()) {
+            return;
+        }
+        if (gameController.isRunning()) {
+            Popups.Message.info(frame, Assets.Texts.get("game.adminDuringGame"));
+            return;
+        }
+        adminController.openHome(admin.username().orElseThrow());
+    }
+
+    /**
+     * Gives "Panther News" on the main menu the latest finished games; without a readable history it shows its
+     * "no games yet" slides.
+     */
+    private void refreshNews() {
+        try {
+            java.util.List<GameHistory.GameRecord> games = history.readAll().games();
+            menu.setNews(games, GameHistory.topWinners(games, HALL_OF_FAME_PLACES));
+        } catch (UncheckedIOException ex) {
+            menu.setNews(java.util.List.of(), java.util.List.of());
+        }
+    }
+
+    // ------------------------------------------------------------------ Settings screen
+
+    /**
+     * Switches the appearance (dark or light) and rebuilds the window (TD-11).
+     */
+    @Override
+    public void modeChanged(Theme.Mode mode) {
+        if (mode == Theme.mode()) {
+            return;
+        }
+        remember(Settings.APPEARANCE, mode.name());
+        Theme.apply(mode);
+        rebuildScreens();
+    }
+
+    /**
+     * Switches the language of every screen (FR-06) and rebuilds the window; Hebrew and Arabic are laid out right to
+     * left.
+     */
+    @Override
+    public void languageChanged(Assets.Texts.Language language) {
+        if (language == Assets.Texts.language()) {
+            return;
+        }
+        remember(Settings.LANGUAGE, language.name());
+        Assets.Texts.setLanguage(language);
+        rebuildScreens();
+    }
+
+    /**
+     * Switches the turn timer on or off for the next matches (FR-30).
+     */
+    @Override
+    public void timerChanged(boolean on) {
+        remember(Settings.TURN_TIMER, on);
+    }
+
+    /**
+     * @return a saved number, kept between its limits, or the default if it is missing or not a number
+     */
+    private double number(String key, double fallback, double low, double high) {
+        try {
+            return Math.max(low, Math.min(high, Double.parseDouble(choices.get(key, String.valueOf(fallback)))));
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+
+    /**
+     * Sets how loud the sound effects are; all the way down switches them off.
+     */
+    @Override
+    public void effectsVolumeChanged(double volume) {
+        Assets.Sound.setEffectsVolume(volume);
+        remember(Settings.EFFECTS_VOLUME, String.valueOf(Assets.Sound.effectsVolume()));
+        remember(Settings.SOUND_EFFECTS, volume > 0);
+        Assets.Sound.play(Assets.Sound.Effect.CLICK);
+    }
+
+    /**
+     * Sets how loud the music is; all the way down switches it off.
+     */
+    @Override
+    public void musicVolumeChanged(double volume) {
+        Assets.Sound.setMusicVolume(volume);
+        remember(Settings.MUSIC_VOLUME, String.valueOf(Assets.Sound.musicVolume()));
+        remember(Settings.MUSIC, volume > 0);
+    }
+
+    /**
+     * Sets how fast the panthers and the effects move.
+     */
+    @Override
+    public void animationSpeedChanged(double speed) {
+        Theme.Motion.setSpeed(speed);
+        remember(Settings.ANIMATION_SPEED, String.valueOf(Theme.Motion.speed()));
+    }
+
+    /**
+     * Where the music comes from: the soundtrack, the themes, both, or none (F18).
+     */
+    @Override
+    public void musicSourceChanged(Assets.Sound.Source source) {
+        Assets.Sound.setSource(source);
+        remember(Settings.MUSIC_SOURCE, source.name());
+    }
+
+    /**
+     * Plays a song chosen in the Sound window.
+     */
+    @Override
+    public void trackChosen(int index) {
+        Assets.Sound.playTrack(index);
+    }
+
+    /**
+     * Pauses the music, or goes on with it.
+     */
+    @Override
+    public void musicPauseChosen() {
+        Assets.Sound.togglePause();
+    }
+
+    /**
+     * Plays the tracks in a random order, or in their order.
+     */
+    @Override
+    public void shuffleChanged(boolean on) {
+        Assets.Sound.setShuffle(on);
+        remember(Settings.SHUFFLE, on);
+    }
+
+    /**
+     * Plays a track again and again, or goes on to the next.
+     */
+    @Override
+    public void repeatChanged(boolean on) {
+        Assets.Sound.setRepeat(on);
+        remember(Settings.REPEAT, on);
+    }
+
+    /**
+     * Lets the board shake a little, or keeps it still.
+     */
+    @Override
+    public void screenShakeChanged(boolean on) {
+        Theme.Motion.setShake(on);
+        remember(Settings.SCREEN_SHAKE, on);
+    }
+
+    /**
+     * Switches the sound effects on or off.
+     */
+    @Override
+    public void soundChanged(boolean on) {
+        remember(Settings.SOUND_EFFECTS, on);
+        Assets.Sound.setEffectsOn(on);
+    }
+
+    /**
+     * Switches the music on (it starts at once) or off (it stops at once).
+     */
+    @Override
+    public void musicChanged(boolean on) {
+        remember(Settings.MUSIC, on);
+        Assets.Sound.setMusicOn(on);
+    }
+
+    /**
+     * Changes the animated background of every screen.
+     */
+    @Override
+    public void backdropChanged(Theme.Backdrop backdrop) {
+        remember(Settings.BACKGROUND, backdrop.name());
+        Theme.setBackdrop(backdrop);
+        frame.repaint();
+    }
+
+    /**
+     * Switches the comic effects on the board on or off.
+     */
+    @Override
+    public void effectsChanged(boolean on) {
+        choices.set(Settings.COMIC_EFFECTS, on);
+        applyAppearance();
+    }
+
+    /**
+     * Switches the color-blind mode and rebuilds the window, because the board and the setup read it when they are built.
+     */
+    @Override
+    public void colorHelpChanged(boolean on) {
+        if (on == Theme.colorHelp()) {
+            return;
+        }
+        remember(Settings.COLOR_HELP, on);
+        Theme.setColorHelp(on);
+        rebuildScreens();
+    }
+
+    /**
+     * Switches reading aloud on or off; the voice says so when it is switched on.
+     */
+    @Override
+    public void readAloudChanged(boolean on) {
+        remember(Settings.READ_ALOUD, on);
+        Speech.setOn(on);
+        Speech.announce(() -> Assets.Texts.get("read.welcome"));
+    }
+
+    /**
+     * Changes the look of the minimap of the 3D and first-person views on every board.
+     */
+    @Override
+    public void minimapChanged(BoardPanel.MinimapStyle style) {
+        remember(Settings.MINIMAP, style.name());
+        BoardPanel.setMinimap(style);
+        frame.repaint();
+    }
+
+    /**
+     * Changes the look of the board itself, light or black, on every board.
+     */
+    @Override
+    public void boardLookChanged(BoardPanel.BoardLook look) {
+        remember(Settings.BOARD_LOOK, look.name());
+        BoardPanel.setBoardLook(look);
+        frame.repaint();
+    }
+
+    /**
+     * Changes the weather over the board.
+     */
+    @Override
+    public void weatherChanged(BoardPanel.Weather weather) {
+        remember(Settings.WEATHER, weather.name());
+        BoardPanel.setWeather(weather);
+        frame.repaint();
+    }
+
+    /**
+     * Changes day or night over the board.
+     */
+    @Override
+    public void nightChanged(boolean night) {
+        remember(Settings.TIME_OF_DAY, night ? "NIGHT" : "DAY");
+        BoardPanel.setNight(night);
+        frame.repaint();
+    }
+
+    /**
+     * @return the view of the board that was chosen last (the flat board if none was, or the saved name is unknown)
+     */
+    private BoardPanel.ViewMode savedBoardView() {
+        try {
+            return BoardPanel.ViewMode.valueOf(choices.get(Settings.BOARD_VIEW, BoardPanel.ViewMode.FLAT.name()));
+        } catch (IllegalArgumentException e) {
+            return BoardPanel.ViewMode.FLAT;
+        }
+    }
+
+    /**
+     * Changes how fast the game is read aloud; the voice says the new speed at that speed.
+     */
+    @Override
+    public void readSpeedChanged(double speed) {
+        Speech.setRate(speed);
+        remember(Settings.READ_SPEED, String.valueOf(Speech.rate()));
+        Speech.announce(() -> Assets.Texts.get("read.speed", Math.round(Speech.rate() * 100) + "%"));
+    }
+
+    /**
+     * Opens the Rules window (FR-07).
+     */
+    @Override
+    public void rulesChosen() {
+        Popups.Rules.show(frame);
+    }
+
+    /**
+     * Back on Settings returns to the screen Settings was opened from; a match continues where it was.
+     */
+    @Override
+    public void settingsClosed() {
+        showScreen(screenBeforeSettings);
+        if (screenBeforeSettings == Screen.GAME) {
+            gameController.setPaused(false);
+        }
+    }
+
+    // ------------------------------------------------------------------ matches
+
+    /**
+     * Starts a match built by the setup screen and opens the game screen. If the game history cannot be read, the
+     * match cannot get its ID and a window explains what to do (NFR-07).
+     *
+     * @param game the new match
+     */
+    void startMatch(Game game) {
+        startMatch(game, false);
+    }
+
+    /**
+     * Starts a match and opens the game screen, with the opening of a new match first when asked.
      *
      * @param game  the match
      * @param intro {@code true} for a new match: the scratches, then a card for every player
      */
-    private void play(Game game, boolean intro) {
-        if (gameController != null) {
-            gameController.stop();
-        }
-        int gameId = history.nextGameId();
-        GameScreen screen = new GameScreen(activity, stage, game.state(), gameId, null);
-        GameController controller = new GameController(this, game, gameId, screen,
-                settings.isOn(Settings.TURN_TIMER));
-        screen.setListener(controller);
-        screenOf.clear();
-        screenOf.put(controller, screen);
-        gameController = controller;
-        screen.applyChoices(settings.isOn(Settings.COMIC_EFFECTS), stepMillis());
-        screen.setViewMode(viewMode(), false);
-        afterOverlay = null;
-        stage.show(screen);
-        if (testMode != null) {
-            testMode.stop();
-            testMode = null;
-        }
-        if (game.isTestGame() && admin.isAdmin() && !tutorial.isTutorial(game)) {
-            testMode = new TestModeController(game, controller, admin, screen);
-        }
-        Sounds.setScreenTheme(Sounds.Music.forLevel(game.level()));
-        if (intro) {
-            screen.playIntro();
-        }
-        controller.start();
-    }
-
-    private final Map<GameController, GameScreen> screenOf = new HashMap<>();
-    /** The admin's test panel of the test game on the screen, or {@code null}. */
-    private TestModeController testMode;
-
-    private BoardView.ViewMode viewMode() {
+    void startMatch(Game game, boolean intro) {
         try {
-            return BoardView.ViewMode.valueOf(settings.get(Settings.BOARD_VIEW, "FLAT"));
-        } catch (IllegalArgumentException e) {
-            return BoardView.ViewMode.FLAT;
+            int gameId = history.nextGameId();
+            gameController.start(game, gameId, gamePanel, choices.isOn(Settings.TURN_TIMER));
+            showScreen(Screen.GAME);
+            if (intro) {
+                gamePanel.playIntro();
+            }
+        } catch (UncheckedIOException ex) {
+            Popups.Message.error(frame, Assets.Texts.get("game.historyUnreadable"),
+                    Assets.Texts.get("game.historyUnreadableFix"));
         }
-    }
-
-    /** @param mode how the board is looked at, remembered for the next game */
-    void boardViewChosen(BoardView.ViewMode mode) {
-        settings.set(Settings.BOARD_VIEW, mode.name());
-        settings.save();
-    }
-
-    private void resumeGameScreen() {
-        GameScreen screen = screenOf.get(gameController);
-        if (screen != null) {
-            screen.applyChoices(settings.isOn(Settings.COMIC_EFFECTS), stepMillis());
-            stage.show(screen);
-            screen.refresh();
-        }
-        gameController.setPaused(false);
-        afterOverlay = null;
-    }
-
-    /** Opens the rules over a running game; the turn timer waits. */
-    void showRulesOverGame(Game.Level level) {
-        gameController.setPaused(true);
-        showOverlay(InfoScreens.rules(activity, level, this::resumeGameScreen), this::resumeGameScreen);
-    }
-
-    /** Opens the settings over a running game; the turn timer waits. */
-    void showSettingsOverGame() {
-        gameController.setPaused(true);
-        afterOverlay = this::resumeGameScreen;
-        showSettings();
-    }
-
-    /** Leave the game?: Stay, Save and quit, Quit without saving. */
-    void quitGameRequested() {
-        if (gameController == null || !gameController.isRunning()) {
-            showMenu();
-            return;
-        }
-        if (online.isPlaying()) {
-            // Online the game goes on for the others, and the computer plays for this player.
-            List<GameWindows.Choice> choices = new ArrayList<>();
-            choices.add(new GameWindows.Choice(Texts.get("save.leave.stay"), Widgets.GREEN, () -> {
-            }));
-            choices.add(new GameWindows.Choice(Texts.get("online.leave"), Widgets.RED, () -> {
-                online.leaveMatch();
-                gameController = null;
-                showMenu();
-            }));
-            GameWindows.message(stage, Texts.get("save.leave.title"), Texts.get("online.quitConfirm"), choices);
-            return;
-        }
-        gameController.setPaused(true);
-        Game game = gameController.game();
-        List<GameWindows.Choice> choices = new ArrayList<>();
-        choices.add(new GameWindows.Choice(Texts.get("save.leave.stay"), Widgets.GREEN,
-                () -> gameController.setPaused(false)));
-        if (SavedGame.canSave(game)) {
-            choices.add(new GameWindows.Choice(Texts.get("save.leave.save"), Widgets.CYAN_BLUE, () -> {
-                if (SavedGame.save(game, savedGameFile())) {
-                    gameController.stop();
-                    gameController = null;
-                    showMenu();
-                } else {
-                    gameController.setPaused(false);
-                    GameWindows.info(stage, Texts.get("save.cannotSave"), Texts.get("save.cannotSaveFix"));
-                }
-            }));
-        }
-        choices.add(new GameWindows.Choice(Texts.get("save.leave.quit"), Widgets.RED, () -> {
-            gameController.setPaused(false);
-            game.quit();
-        }));
-        GameWindows.message(stage, Texts.get("save.leave.title"), Texts.get("save.leave.line"), choices);
-    }
-
-    /** @param answer a question answered by a person, for the question statistics */
-    void questionAnswered(Game.Answer answer) {
-        questionStats.record(answer.question(), answer.chosenIndex());
     }
 
     /**
-     * The match is over: it is written to the game history (unless it was quit or a test game), achievements are
-     * unlocked, and the end of the game is shown.
+     * Starts the online match the host of the room started, and opens the game screen. On this computer it gets the
+     * next game ID of this computer's own history, like every match played here.
      *
-     * @param controller the match's controller
+     * @param play the online side of the match
+     * @return {@code false} if the match could not get its ID because the game history cannot be read; a window
+     *         then explains what to do (NFR-07)
      */
-    void matchFinished(GameController controller) {
-        online.matchEnded();
-        Game game = controller.game();
-        controller.stop();
-        gameController = null;
-        boolean saved = false;
-        if (!game.isTestGame() && !game.wasQuitEarly()) {
-            try {
-                history.append(GameHistory.GameRecord.of(controller.gameId(), game, LocalDateTime.now()));
-                achievements.record(game, LocalDate.now());
-                saved = true;
-            } catch (UncheckedIOException ex) {
-                GameWindows.info(stage, Texts.get("over.saveFailed", controller.gameId()),
-                        Texts.get("over.saveFailedFix"));
-            }
+    boolean startOnlineMatch(OnlinePlayController play) {
+        try {
+            int gameId = history.nextGameId();
+            gameController.startOnline(play, gameId, gamePanel);
+            showScreen(Screen.GAME);
+            return true;
+        } catch (UncheckedIOException ex) {
+            Popups.Message.error(frame, Assets.Texts.get("game.historyUnreadable"),
+                    Assets.Texts.get("game.historyUnreadableFix"));
+            return false;
         }
-        if (!game.wasQuitEarly() && !game.ranking().isEmpty()) {
-            Sounds.play(Sounds.Effect.WIN);
-        }
-        stage.show(new GameOverScreen(activity, stage, game.state(), controller.gameId(), saved, this));
-        afterOverlay = this::showMenu;
     }
 
+    /**
+     * Saves the finished game to the history (FR-56, FR-69), then shows the final ranking and game time (FR-55). If
+     * saving fails, the ranking is still shown and a window explains the problem (NFR-07). A match that was quit is not
+     * saved; the game-over screen then says that nobody won, or shows only the players who had finished. A test game
+     * of the admin's test mode is never saved either (NFR-30).
+     *
+     * @param game   the finished match
+     * @param gameId its ID in the history
+     */
+    void matchFinished(Game game, int gameId) {
+        gameController.stop();
+        // An online match is over for its room too; it is saved here like every match played at this computer.
+        onlineController.matchEnded();
+        finishedMatch = game;
+        if (tutorial.isTutorial(game)) {
+            // The last step of the tutorial was played to the end: the tutorial is over, and is never saved.
+            tutorial.stop();
+            gameOverPanel.showTutorial();
+            gameOverPanel.showResult(game.state());
+            showScreen(Screen.GAME_OVER);
+            return;
+        }
+        if (game.isTestGame()) {
+            gameOverPanel.showTestGame();
+            gameOverPanel.showResult(game.state());
+            showScreen(Screen.GAME_OVER);
+            return;
+        }
+        if (game.wasQuitEarly()) {
+            gameOverPanel.showQuit();
+            gameOverPanel.showResult(game.state());
+            showScreen(Screen.GAME_OVER);
+            return;
+        }
+        boolean saved = true;
+        try {
+            history.append(GameHistory.GameRecord.of(gameId, game, LocalDateTime.now()));
+            // The players of a finished game may unlock achievements (F24).
+            achievements.record(game, java.time.LocalDate.now());
+        } catch (UncheckedIOException ex) {
+            saved = false;
+            Popups.Message.error(frame, Assets.Texts.get("over.saveFailed", gameId),
+                    Assets.Texts.get("over.saveFailedFix"));
+        }
+        gameOverPanel.showSaved(gameId, saved);
+        gameOverPanel.showResult(game.state());
+        showScreen(Screen.GAME_OVER);
+    }
+
+    /**
+     * Quit Game or Esc: after a confirmation the match ends now. Nobody wins unless a player already finished by the
+     * rules, and the unfinished match is not saved to the history (FR-56).
+     */
+    void quitGameRequested() {
+        if (gameController.isRunning() && gameController.isOnline()) {
+            // An online match goes on for the others; only this player leaves, and the computer plays for them.
+            if (Popups.Message.confirm(frame, Assets.Texts.get("online.quitConfirm"))
+                    && gameController.isRunning() && gameController.isOnline()) {
+                onlineController.leaveMatch();
+                showScreen(Screen.MENU);
+            }
+            return;
+        }
+        if (!gameController.isRunning()) {
+            return;
+        }
+        Game running = gameController.currentGame();
+        if (running == null || !SavedGame.canSave(running)) {
+            // A test game of the admin is not saved: Quit Game asks only whether to quit.
+            if (confirmWhilePaused(Assets.Texts.get("game.quitConfirm"))) {
+                gameController.quitConfirmed();
+            }
+            return;
+        }
+        // F11: Stay, Save and quit, or Quit without saving.
+        switch (askLeaveWhilePaused()) {
+            case SAVE_AND_QUIT -> saveAndQuit(running);
+            case QUIT_WITHOUT_SAVING -> gameController.quitConfirmed();
+            case STAY -> {
+                // The game goes on.
+            }
+        }
+    }
+
+    /**
+     * Save and quit: saves the match to continue it later and goes back to the main menu, where Continue Game is now
+     * shown. If it cannot be saved, a window says so and the match goes on.
+     *
+     * @param running the match on screen
+     */
+    private void saveAndQuit(Game running) {
+        if (!SavedGame.save(running, savedGameFile())) {
+            Popups.Message.error(frame, Assets.Texts.get("save.cannotSave"), Assets.Texts.get("save.cannotSaveFix"));
+            return;
+        }
+        gameController.stop();
+        showScreen(Screen.MENU);
+    }
+
+    /**
+     * Shows the LEAVE THE GAME? window while the match waits: the turn timer does not count and the computer does
+     * not play behind the window.
+     *
+     * @return what was chosen
+     */
+    private SaveWindows.LeaveChoice askLeaveWhilePaused() {
+        boolean wasPaused = gameController.isPaused();
+        gameController.setPaused(true);
+        try {
+            return SaveWindows.askLeave(frame);
+        } finally {
+            gameController.setPaused(wasPaused);
+        }
+    }
+
+    /**
+     * Asks a yes-or-no question while a match is running. The match waits meanwhile: the turn timer does not count and
+     * the computer does not play behind the window.
+     *
+     * @param question the question
+     * @return {@code true} for yes
+     */
+    private boolean confirmWhilePaused(String question) {
+        boolean wasPaused = gameController.isPaused();
+        gameController.setPaused(true);
+        try {
+            return Popups.Message.confirm(frame, question);
+        } finally {
+            gameController.setPaused(wasPaused);
+        }
+    }
+
+    /**
+     * Asks for confirmation while a game is running (FR-03), then closes the program.
+     */
+    private void exitRequested() {
+        String question = Assets.Texts.get(gameController.isOnline() ? "online.exitRunning" : "game.exitRunning");
+        if (!gameController.isRunning() || confirmWhilePaused(question)) {
+            gameController.stop();
+            // A room this computer is in is told that this player leaves.
+            onlineController.leaveBeforeExit();
+            // Where the song stopped, so it goes on from there the next time.
+            Assets.Sound.place().ifPresent(at -> remember(Settings.MUSIC_PLACE, at.file() + "|" + at.millis()));
+            frame.dispose();
+            System.exit(0);
+        }
+    }
+
+    // ------------------------------------------------------------------ game-over and history screens
+
+    /**
+     * Main Menu on the game-over screen.
+     */
     @Override
     public void menuChosen() {
-        showMenu();
-    }
-
-    // ------------------------------------------------------------------ files from the phone
-
-    /**
-     * Copies a file the user chose with the phone's file chooser into the app, so the model can read it.
-     *
-     * @param uri  the chosen file
-     * @param name the name to give it
-     * @return where it is in the app
-     * @throws IOException if it cannot be read
-     */
-    Path copyIn(Uri uri, String name) throws IOException {
-        Path target = data.resolve("import").resolve(name);
-        Files.createDirectories(target.getParent());
-        try (InputStream in = activity.getContentResolver().openInputStream(uri)) {
-            if (in == null) {
-                throw new IOException("The file cannot be opened");
-            }
-            Files.copy(in, target, StandardCopyOption.REPLACE_EXISTING);
-        }
-        return target;
+        showScreen(Screen.MENU);
     }
 
     /**
-     * The phone's file chooser came back.
-     *
-     * @param requestCode what it was opened for
-     * @param resultCode  whether a file was chosen
-     * @param result      the chosen file
+     * AWARDS! on the game-over screen: the model works out the awards of the match, and the comic awards page shows
+     * them (US-05, FR-55).
      */
-    void fileChosen(int requestCode, int resultCode, Intent result) {
-        if (requestCode == IMPORT_REQUEST && resultCode == Activity.RESULT_OK && result != null
-                && result.getData() != null) {
-            adminController.importFile(result.getData());
+    @Override
+    public void awardsChosen() {
+        if (finishedMatch != null) {
+            AwardsPage.show(gameOverPanel, Awards.of(finishedMatch.stats(), finishedMatch.players()));
         }
+    }
+
+    /**
+     * REVIEW THE QUESTIONS on the victory screen goes through the questions of the match that just ended: each one
+     * with the player's answer, the correct answer and why.
+     */
+    @Override
+    public void reviewChosen() {
+        if (finishedMatch != null) {
+            Popups.Question.review(gameOverPanel, finishedMatch.stats().answers());
+        }
+    }
+
+    /**
+     * Back on the game history returns to the main menu.
+     */
+    @Override
+    public void historyClosed() {
+        showScreen(Screen.MENU);
+    }
+
+    /**
+     * New Game on the card of an empty history starts a game as New Game on the main menu does.
+     */
+    @Override
+    public void historyNewGameRequested() {
+        newGameChosen();
     }
 }

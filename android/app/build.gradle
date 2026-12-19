@@ -41,6 +41,9 @@ android {
             all {
                 systemProperty 'robolectric.graphicsMode', 'NATIVE'
                 systemProperty 'shots.dir', System.getProperty('shots.dir', "${buildDir}/shots")
+                if (System.getProperty('dump') != null) {
+                    systemProperty 'dump', System.getProperty('dump')
+                }
                 if (System.getProperty('pantherludo.server') != null) {
                     systemProperty 'pantherludo.server', System.getProperty('pantherludo.server')
                 }
@@ -56,6 +59,8 @@ android {
 }
 
 dependencies {
+    // The free MP3 decoder the game uses for its songs, as on the computer.
+    implementation files('libs/jlayer-1.0.1.jar')
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.robolectric:robolectric:4.14.1'
 }

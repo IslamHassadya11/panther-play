@@ -283,7 +283,7 @@ public final class SavedGame {
         p.setProperty("questions", OnlineMatch.encodeQuestions(questions));
         StringBuilder steps = new StringBuilder();
         for (Entry entry : entries) {
-            if (steps.length() > 0) {
+            if (!steps.isEmpty()) {
                 steps.append(';');
             }
             steps.append(entry.encode());

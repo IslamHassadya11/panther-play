@@ -197,6 +197,9 @@ public final class Settings {
      * @return the program folder
      */
     public static Path programDirectory() {
+        if (System.getProperty("pantherludo.home") != null) {
+            return Path.of(System.getProperty("pantherludo.home"));
+        }
         try {
             Path location = Path.of(Settings.class.getProtectionDomain().getCodeSource().getLocation().toURI());
             if (Files.isRegularFile(location)) {

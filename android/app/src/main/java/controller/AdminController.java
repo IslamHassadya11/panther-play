@@ -1,288 +1,580 @@
 package controller;
 
-import android.content.Intent;
-import android.net.Uri;
+import model.*;
+import view.*;
 
+import swing.SwingWorker;
 import java.io.IOException;
-import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.Arrays;
+import java.util.*;
 import java.util.List;
-
-import model.ActivityLog;
-import model.Admin;
-import model.Game;
-import model.Question;
-import model.QuestionBank;
-import model.QuestionFile;
-import model.QuestionFileCreator;
-import model.QuestionStats;
-import model.Security;
-import view.AdminScreens;
-import view.GameWindows;
-import view.Texts;
-import view.Widgets;
+import java.util.concurrent.ExecutionException;
+import java.util.function.*;
 
 /**
- * The admin's part of the app on a phone, as the computer game's admin controller: question management with the
- * editor, import from a file on the phone, restoring the original questions, the question statistics, the activity
- * log and Edit Profile. Every change goes through the question bank of the model, which checks it.
+ * Admin flow (US-11, TD-09): welcome screen → admin login → main menu (admin mode) → question management or Edit
+ * Profile → log out.
+ * Singleton: the program has exactly one admin controller.
+ * <ul>
+ *     <li>The login is checked by {@link Admin} with the rules of {@link Security}: salted PBKDF2, one generic failure
+ *         message and growing waits (NFR-31–33). On the first run, when no account exists, the login screen creates the one admin account
+ *         instead (FR-61, TD-20).</li>
+ *     <li>Password checks run on a background thread because PBKDF2 is deliberately slow, so the window stays
+ *         responsive (NFR-10). Password arrays are wiped after use.</li>
+ *     <li>Question management works on the {@link QuestionBank}: add, edit and delete are saved at once (FR-65–68).
+ *         </li>
+ *     <li>Questions are imported from and exported to CSV and Excel files through a {@link QuestionFileCreator}
+ *         (Factory Method pattern), picked by the file name. Before an import the admin sees what it will do and every
+ *         row with an error.</li>
+ *     <li>Every login (also a failed or blocked one), log-out, change of the account and change of the questions is
+ *         written to the encrypted {@link ActivityLog}, which the admin views from question management. No username
+ *         or password is ever written to it.</li>
+ * </ul>
  */
-final class AdminController implements AdminScreens.QuestionsListener, AdminScreens.ProfileListener {
+public final class AdminController implements AdminLoginPanel.Listener, AdminHomePanel.Listener,
+        ProfilePanel.Listener {
 
-    private final AppController app;
-    private final Admin admin;
-    private final ActivityLog activity;
-    private final QuestionStats stats;
+    private static AdminController uniqueInstance;
+
+    /** The application controller, which shows the screens; handed over by {@link #connect}. */
+    private AppController app;
+
+    private final Admin admin = new Admin(Settings.dataDirectory());
+    private final ActivityLog activity = new ActivityLog(Settings.dataDirectory());
+    /** How the players answer the questions; the game controller records every answer of a person. */
+    private final QuestionStats statistics = new QuestionStats(Settings.dataDirectory());
+    private final QuestionBank bank = QuestionBank.instance();
+    private AdminLoginPanel loginPanel;
+    private AdminHomePanel homePanel;
+    private ProfilePanel profilePanel;
 
     /**
-     * @param app      the app
-     * @param admin    the admin account
-     * @param activity the activity log
-     * @param stats    the question statistics
+     * Use {@link #instance()}.
      */
-    AdminController(AppController app, Admin admin, ActivityLog activity, QuestionStats stats) {
-        this.app = app;
-        this.admin = admin;
-        this.activity = activity;
-        this.stats = stats;
-    }
-
-    private QuestionBank bank() {
-        return QuestionBank.instance();
-    }
-
-    /** Opens question management, for the admin only. */
-    void showQuestions() {
-        if (!admin.isAdmin()) {
-            app.showMenu();
-            return;
-        }
-        app.stage().show(AdminScreens.questions(app.activity(), admin.username().orElse("admin"), bank().questions(),
-                this));
-    }
-
-    /** Opens Edit Profile, for the admin only. */
-    void showProfile() {
-        if (!admin.isAdmin()) {
-            app.showMenu();
-            return;
-        }
-        app.stage().show(AdminScreens.profile(app.activity(), admin.username().orElse(""), this));
-    }
-
-    @Override
-    public void addChosen() {
-        AdminScreens.editor(app.stage(), null, (text, answers, correct, explanation, level, topic) -> {
-            List<String> problems = problems(text, answers, correct, explanation, level, topic);
-            if (!problems.isEmpty()) {
-                return problems;
-            }
-            try {
-                Question added = bank().add(new Question(0, text, answers, correct, explanation, level, topic,
-                        List.of(), java.util.Map.of()));
-                activity.recordQuestion(ActivityLog.Kind.QUESTION_ADDED, null, added);
-                showQuestions();
-                return List.of();
-            } catch (IOException | RuntimeException e) {
-                return List.of(Texts.get("admin.saveFailed"));
-            }
-        });
-    }
-
-    @Override
-    public void editChosen(Question question) {
-        AdminScreens.editor(app.stage(), question, (text, answers, correct, explanation, level, topic) -> {
-            List<String> problems = problems(text, answers, correct, explanation, level, topic);
-            if (!problems.isEmpty()) {
-                return problems;
-            }
-            Question changed = new Question(question.id(), text, answers, correct, explanation, level, topic,
-                    question.whyWrong(), question.translations());
-            try {
-                bank().update(changed);
-                activity.recordQuestion(ActivityLog.Kind.QUESTION_EDITED, question, changed);
-                showQuestions();
-                return List.of();
-            } catch (IllegalStateException e) {
-                return List.of(Texts.get("admin.levelTooSmall", 0, Texts.get("level." + question.level())),
-                        Texts.get("admin.levelTooSmallFix"));
-            } catch (IOException | RuntimeException e) {
-                return List.of(Texts.get("admin.saveFailed"));
-            }
-        });
-    }
-
-    private static List<String> problems(String text, List<String> answers, int correct, String explanation,
-                                         Game.Level level, Question.Topic topic) {
-        List<String> words = new ArrayList<>();
-        for (Question.Problem problem : Question.problems(text, answers, correct, explanation, level, topic)) {
-            String key = "editor.problem." + problem.name();
-            words.add(Texts.has(key) ? Texts.get(key) : problem.toString());
-        }
-        return words;
-    }
-
-    @Override
-    public void deleteChosen(Question question) {
-        QuestionBank.DeleteCheck check = bank().deleteProblem(question.id());
-        if (check != null && check != QuestionBank.DeleteCheck.ALLOWED) {
-            GameWindows.info(app.stage(), Texts.get("admin.delete"), Texts.get(
-                    check == QuestionBank.DeleteCheck.TOO_FEW_TOTAL ? "admin.tooFewTotal" : "admin.tooFewLevel",
-                    check == QuestionBank.DeleteCheck.TOO_FEW_TOTAL ? 30 : 10, Texts.get("level." + question.level())) + "\n" + Texts.get("admin.tooFewFix"));
-            return;
-        }
-        GameWindows.message(app.stage(), Texts.get("admin.delete"), Texts.get("admin.confirmDelete", question.id(),
-                question.text()), List.of(
-                new GameWindows.Choice(Texts.get("admin.delete"), Widgets.RED, () -> {
-                    try {
-                        bank().delete(question.id());
-                        activity.recordQuestion(ActivityLog.Kind.QUESTION_DELETED, question, null);
-                        showQuestions();
-                    } catch (IOException | RuntimeException e) {
-                        GameWindows.info(app.stage(), Texts.get("admin.saveFailed"), Texts.get("admin.saveFailedFix"));
-                    }
-                }),
-                new GameWindows.Choice(Texts.get("common.cancel"), Widgets.CYAN_BLUE, null)));
-    }
-
-    @Override
-    public void importChosen() {
-        Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-        pick.addCategory(Intent.CATEGORY_OPENABLE);
-        pick.setType("*/*");
-        pick.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"text/csv", "text/comma-separated-values", "text/plain",
-                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"});
-        app.activity().startActivityForResult(pick, AppController.IMPORT_REQUEST);
+    private AdminController() {
     }
 
     /**
-     * Reads a question file the admin chose on the phone and offers to add its questions or replace the bank.
+     * @return the one admin controller of the program
+     */
+    public static synchronized AdminController instance() {
+        if (uniqueInstance == null) {
+            uniqueInstance = new AdminController();
+        }
+        return uniqueInstance;
+    }
+
+    /**
+     * Hands this controller the controllers it works with. Called once by the application controller when it is
+     * built.
      *
-     * @param uri the chosen file
+     * @param app the application controller
      */
-    void importFile(Uri uri) {
-        String name = uri.getLastPathSegment() == null ? "questions.csv" : uri.getLastPathSegment();
-        name = name.substring(name.lastIndexOf('/') + 1).replaceAll("[^A-Za-z0-9._ -]", "_");
-        if (!name.toLowerCase().endsWith(".csv") && !name.toLowerCase().endsWith(".xlsx")) {
-            name = name + ".csv";
-        }
-        QuestionFile.Contents contents;
-        Path file;
+    void connect(AppController app) {
+        this.app = app;
+    }
+
+    /**
+     * @return the statistics of the questions, so the game controller can record the answers
+     */
+    QuestionStats questionStats() {
+        return statistics;
+    }
+
+    /**
+     * Connects the controller to the admin screens (again after the window was rebuilt).
+     *
+     * @param loginPanel   login screen
+     * @param homePanel    question-management screen
+     * @param profilePanel Edit Profile screen
+     */
+    void setScreens(AdminLoginPanel loginPanel, AdminHomePanel homePanel, ProfilePanel profilePanel) {
+        this.loginPanel = loginPanel;
+        this.homePanel = homePanel;
+        this.profilePanel = profilePanel;
+        loginPanel.setListener(this);
+        homePanel.setListener(this);
+        profilePanel.setListener(this);
+    }
+
+    /**
+     * @return who is using the program: a guest or the logged-in admin
+     */
+    Admin admin() {
+        return admin;
+    }
+
+    /**
+     * @return the admin activity log, so the other controllers can record what the admin does there
+     */
+    ActivityLog activityLog() {
+        return activity;
+    }
+
+    /**
+     * Opens the login screen with an empty form. The first time, the administrator account the game comes with is
+     * created (TD-25); only if that is impossible does the screen ask to create an account.
+     */
+    void openLogin() {
+        loginPanel.reset();
         try {
-            file = app.copyIn(uri, name);
-            contents = QuestionFileCreator.forFile(file).load(file);
-        } catch (QuestionFile.NotAQuestionFileException wrong) {
-            GameWindows.info(app.stage(), Texts.get("import.notQuestions." + wrong.reason().name()),
-                    Texts.get("import.notQuestionsFix"));
-            return;
-        } catch (IOException | RuntimeException e) {
-            GameWindows.info(app.stage(), Texts.get("import.cannotRead"), Texts.get("import.cannotReadFix"));
-            return;
+            admin.ensureDefaultAccount();
+            loginPanel.setCreating(!admin.hasAccount());
+        } catch (RuntimeException ex) {
+            Popups.Message.unexpectedError(loginPanel, ex);
         }
-        String fileName = name;
-        List<Question> incoming = contents.questions();
-        QuestionBank.ImportPlan add = bank().planImport(incoming, QuestionBank.ImportMode.ADD);
-        String about = Texts.get("import.new") + ": " + add.toAdd().size() + "   " + Texts.get("import.duplicates")
-                + ": " + add.duplicates();
-        GameWindows.message(app.stage(), Texts.get("import.title"), fileName + "\n" + about, List.of(
-                new GameWindows.Choice(Texts.get("import.add"), Widgets.GREEN, () -> doImport(add, fileName)),
-                new GameWindows.Choice(Texts.get("import.replace"), Widgets.RED, () -> doImport(
-                        bank().planImport(incoming, QuestionBank.ImportMode.REPLACE), fileName)),
-                new GameWindows.Choice(Texts.get("common.cancel"), Widgets.CYAN_BLUE, null)));
+        app.showAdminLogin();
     }
 
-    private void doImport(QuestionBank.ImportPlan plan, String fileName) {
-        if (plan.allowed() != null && plan.allowed() != QuestionBank.DeleteCheck.ALLOWED) {
-            GameWindows.info(app.stage(), Texts.get("import.title"), Texts.get(
-                    plan.allowed() == QuestionBank.DeleteCheck.TOO_FEW_TOTAL ? "import.tooFewTotal"
-                            : "import.tooFewLevel", plan.allowed() == QuestionBank.DeleteCheck.TOO_FEW_TOTAL ? 30 : 10, ""));
+    /**
+     * Opens question management for an admin who is already logged in.
+     *
+     * @param username the logged-in admin
+     */
+    void openHome(String username) {
+        if (!admin.isAdmin()) {
             return;
         }
-        if (plan.toAdd().isEmpty()) {
-            GameWindows.info(app.stage(), Texts.get("import.title"), Texts.get("import.nothingNew"));
-            return;
-        }
-        try {
-            int added = bank().importQuestions(plan);
-            List<Question> all = bank().questions();
-            activity.recordImport(plan.mode() == QuestionBank.ImportMode.REPLACE ? ActivityLog.Kind.BANK_REPLACED
-                    : ActivityLog.Kind.QUESTIONS_IMPORTED, fileName,
-                    all.subList(Math.max(0, all.size() - added), all.size()));
-            GameWindows.info(app.stage(), Texts.get("import.title"), Texts.get(added == 1 ? "import.doneOne"
-                    : "import.done", added));
-            showQuestions();
-        } catch (IOException | RuntimeException e) {
-            GameWindows.info(app.stage(), Texts.get("admin.saveFailed"), Texts.get("admin.saveFailedFix"));
-        }
+        homePanel.clear();
+        homePanel.setUser(username);
+        refreshQuestions();
+        app.showAdminHome();
     }
 
+    /**
+     * Opens Edit Profile for the logged-in admin.
+     */
+    void openProfile() {
+        profilePanel.reset(admin.username().orElse(""));
+        app.showProfile();
+    }
+
+    /**
+     * Checks the login in the background (password hashing is slow on purpose, NFR-31) and then opens the admin home,
+     * shows the generic failure message (NFR-32) or the wait time (NFR-33). The password characters are wiped from
+     * memory afterwards.
+     */
     @Override
-    public void restoreChosen() {
-        int added = bank().addedCount();
-        Runnable keep = () -> restore(true);
-        Runnable delete = () -> restore(false);
-        if (added == 0) {
-            GameWindows.message(app.stage(), Texts.get("admin.restore"), Texts.get("restore.question",
-                    QuestionBank.originalCount()), List.of(
-                    new GameWindows.Choice(Texts.get("admin.restore"), Widgets.ORANGE_GOLD, keep),
-                    new GameWindows.Choice(Texts.get("common.cancel"), Widgets.CYAN_BLUE, null)));
-        } else {
-            GameWindows.message(app.stage(), Texts.get("admin.restore"), Texts.get("restore.added", added), List.of(
-                    new GameWindows.Choice(Texts.get("restore.keep"), Widgets.GREEN, keep),
-                    new GameWindows.Choice(Texts.get("restore.delete"), Widgets.RED, delete),
-                    new GameWindows.Choice(Texts.get("common.cancel"), Widgets.CYAN_BLUE, null)));
-        }
+    public void loginRequested(String username, char[] password) {
+        loginPanel.setBusy(true);
+        runInBackground(() -> {
+            try {
+                return admin.login(username, password);
+            } finally {
+                Arrays.fill(password, '\0');
+            }
+        }, result -> {
+            loginPanel.setBusy(false);
+            switch (result.status()) {
+                case SUCCESS -> {
+                    activity.record(ActivityLog.Kind.LOGIN, admin.username().orElse(username.strip()));
+                    loginPanel.reset();
+                    app.openMenuInstantly();
+                }
+                case FAILED -> {
+                    // The typed username is not recorded: it could be the real one, or a password typed by mistake.
+                    activity.record(ActivityLog.Kind.LOGIN_FAILED, result.waitSeconds());
+                    loginPanel.showFailure(result.waitSeconds());
+                }
+                case LOCKED -> {
+                    activity.record(ActivityLog.Kind.LOGIN_BLOCKED, result.waitSeconds());
+                    loginPanel.showLocked(result.waitSeconds());
+                }
+                case NOT_SET_UP -> loginPanel.setCreating(true);
+                case TAMPERED -> {
+                    activity.record(ActivityLog.Kind.LOGIN_TAMPERED);
+                    loginPanel.showTampered();
+                }
+            }
+        }, () -> loginPanel.setBusy(false));
     }
 
-    private void restore(boolean keepAdded) {
-        try {
-            int changed = bank().restoreDefaults(keepAdded);
-            activity.record(ActivityLog.Kind.QUESTIONS_RESTORED, keepAdded ? "KEPT" : "DELETED", changed);
-            GameWindows.info(app.stage(), Texts.get("admin.restore"), Texts.get("restore.done",
-                    QuestionBank.originalCount()));
-            showQuestions();
-        } catch (IOException | RuntimeException e) {
-            GameWindows.info(app.stage(), Texts.get("admin.saveFailed"), Texts.get("admin.saveFailedFix"));
-        }
-    }
-
+    /**
+     * First run (TD-20): creates the one admin account and logs the admin in.
+     */
     @Override
-    public void statisticsChosen() {
-        app.stage().show(AdminScreens.statistics(app.activity(), stats.results(bank().questions()),
-                this::showQuestions));
+    public void accountCreationRequested(String username, char[] password) {
+        loginPanel.setBusy(true);
+        // The password is typed once (the screen has a Show button to check it), so the copy stands for the repeat.
+        char[] repeat = password.clone();
+        runInBackground(() -> {
+            try {
+                if (admin.hasAccount()) {
+                    // Someone else created the account meanwhile: never replace it from this screen.
+                    return List.of(Security.Problem.NO_ACCOUNT);
+                }
+                return admin.createAccount(username, password, repeat);
+            } finally {
+                Arrays.fill(password, '\0');
+                Arrays.fill(repeat, '\0');
+            }
+        }, problems -> {
+            loginPanel.setBusy(false);
+            if (problems.isEmpty()) {
+                activity.record(ActivityLog.Kind.ACCOUNT_CREATED, admin.username().orElse(username.strip()));
+                loginPanel.reset();
+                app.openMenuInstantly();
+            } else if (admin.hasAccount()) {
+                loginPanel.setCreating(false);
+            } else {
+                loginPanel.showCreateProblems(problems);
+            }
+        }, () -> loginPanel.setBusy(false));
     }
 
+    /**
+     * Edit Profile's Save: checks the current password and saves the new username and/or password in the background
+     * (FR-62); all password characters are wiped from memory afterwards. The main menu then greets the new username.
+     */
     @Override
-    public void activityLogChosen() {
-        app.stage().show(AdminScreens.activityLog(app.activity(), activity.entries(), this::showQuestions));
+    public void profileSaveRequested(String username, char[] current, char[] newPassword, char[] repeat) {
+        profilePanel.setBusy(true);
+        // What the admin asks to change, worked out before the password characters are wiped.
+        boolean nameChange = !Security.normalizeUsername(username).equals(admin.username().orElse(""));
+        boolean passwordChange = newPassword.length > 0 || repeat.length > 0;
+        runInBackground(() -> {
+            try {
+                return admin.updateProfile(current, username, newPassword, repeat);
+            } finally {
+                Arrays.fill(current, '\0');
+                Arrays.fill(newPassword, '\0');
+                Arrays.fill(repeat, '\0');
+            }
+        }, problems -> {
+            profilePanel.setBusy(false);
+            if (problems.isEmpty()) {
+                if (nameChange) {
+                    activity.record(ActivityLog.Kind.USERNAME_CHANGED, admin.username().orElse(username.strip()));
+                }
+                if (passwordChange) {
+                    activity.record(ActivityLog.Kind.PASSWORD_CHANGED);
+                }
+            } else if (problems.contains(Security.Problem.WRONG_CURRENT)) {
+                activity.record(ActivityLog.Kind.PROFILE_REFUSED);
+            }
+            String name = admin.username().orElse("");
+            profilePanel.showResult(problems, name);
+            app.refreshSession();
+        }, () -> profilePanel.setBusy(false));
     }
 
+    /**
+     * Back on Edit Profile returns to the main menu; the admin stays logged in.
+     */
     @Override
-    public void logOutChosen() {
-        app.logOutChosen();
-    }
-
-    @Override
-    public void backChosen() {
+    public void profileClosed() {
         app.showMenu();
     }
 
+    /**
+     * Back on the login screen: return to the welcome screen.
+     */
     @Override
-    public List<String> saveRequested(char[] current, String username, char[] newPassword, char[] repeat) {
-        try {
-            List<Security.Problem> problems = admin.updateProfile(current, username, newPassword, repeat);
-            List<String> words = new ArrayList<>();
-            for (Security.Problem problem : problems) {
-                words.add(Texts.get("account.problem." + problem.name()));
-            }
-            activity.record(problems.isEmpty() ? ActivityLog.Kind.USERNAME_CHANGED : ActivityLog.Kind.PROFILE_REFUSED,
-                    admin.username().orElse(username));
-            return words;
-        } finally {
-            Arrays.fill(current, '\0');
-            Arrays.fill(newPassword, '\0');
-            Arrays.fill(repeat, '\0');
+    public void loginCancelled() {
+        app.showWelcome();
+    }
+
+    /**
+     * Back on the question-management screen: the main menu, and the admin stays logged in.
+     */
+    @Override
+    public void menuRequested() {
+        app.showMenu();
+    }
+
+    /**
+     * Ends the admin session (from the admin screen or the main menu) and returns to the welcome screen.
+     */
+    @Override
+    public void logoutRequested() {
+        if (admin.isAdmin()) {
+            activity.record(ActivityLog.Kind.LOGOUT);
         }
+        homePanel.clear();
+        loginPanel.reset();
+        admin.enterAsGuest();
+        app.showWelcome();
+    }
+
+    /**
+     * Activity Log on the question-management screen: shows every recorded admin action, newest first.
+     */
+    @Override
+    public void activityLogRequested() {
+        if (!admin.isAdmin()) {
+            return;
+        }
+        ActivityLogPage.show(homePanel, activity.entries());
+    }
+
+    /**
+     * Statistics on the question-management screen: how well the players answer the questions of the bank.
+     */
+    @Override
+    public void statisticsRequested() {
+        if (!admin.isAdmin()) {
+            return;
+        }
+        QuestionStatsPage.show(homePanel, statistics.results(bank.questions()));
+    }
+
+    /**
+     * Restore originals on the question-management screen: after the admin agrees, the questions the game came with
+     * are put back as they were. If the admin has questions of their own, the admin chooses first whether to keep
+     * them or delete them; Cancel changes nothing.
+     */
+    @Override
+    public void restoreRequested() {
+        if (!admin.isAdmin()) {
+            return;
+        }
+        int originals = QuestionBank.originalCount();
+        int added = bank.addedCount();
+        String question = Assets.Texts.get("restore.question", originals);
+        boolean keep = true;
+        if (added > 0) {
+            int answer = Popups.Message.choose(homePanel, question + "\n\n" + Assets.Texts.get("restore.added", added),
+                    Assets.Texts.get("restore.keep"), Assets.Texts.get("restore.delete"),
+                    Assets.Texts.get("common.cancel"));
+            if (answer != 0 && answer != 1) {
+                return;
+            }
+            keep = answer == 0;
+        } else if (!Popups.Message.confirm(homePanel, question)) {
+            return;
+        }
+        try {
+            bank.restoreDefaults(keep);
+        } catch (IOException e) {
+            saveFailed();
+            return;
+        }
+        activity.record(ActivityLog.Kind.QUESTIONS_RESTORED, added, keep ? "KEPT" : "DELETED");
+        refreshQuestions();
+        homePanel.showDone(Assets.Texts.get("restore.done", originals) + (added == 0 ? ""
+                : " " + Assets.Texts.get(keep ? "restore.doneKept" : "restore.doneDeleted", added)));
+    }
+
+    // ------------------------------------------------------------------ question management (FR-63–68)
+
+    /**
+     * Shows the bank's questions, or why the bank cannot be read (NFR-27).
+     */
+    private void refreshQuestions() {
+        Optional<QuestionBank.UnreadableException.Reason> problem = bank.loadProblem();
+        if (problem.isPresent()) {
+            homePanel.showBankProblem(problem.get());
+        } else {
+            homePanel.showQuestions(bank.questions());
+        }
+    }
+
+    /**
+     * Opens the editor for a new question and saves it with the next free id (FR-65, FR-68).
+     */
+    @Override
+    public void addRequested() {
+        if (!admin.isAdmin()) {
+            return;
+        }
+        Popups.QuestionEditor.show(homePanel, null).ifPresent(draft -> {
+            try {
+                Question added = bank.add(draft);
+                activity.recordQuestion(ActivityLog.Kind.QUESTION_ADDED, null, added);
+                refreshQuestions();
+                homePanel.select(added.id());
+            } catch (IOException e) {
+                saveFailed();
+            }
+        });
+    }
+
+    /**
+     * Opens the editor with an existing question and saves the changes (FR-66, FR-68).
+     */
+    @Override
+    public void editRequested(int id) {
+        Question existing = bank.questions().stream().filter(q -> q.id() == id).findFirst().orElse(null);
+        if (existing == null || !admin.isAdmin()) {
+            return;
+        }
+        Popups.QuestionEditor.show(homePanel, existing).ifPresent(changed -> {
+            try {
+                bank.update(changed);
+                activity.recordQuestion(ActivityLog.Kind.QUESTION_EDITED, existing, changed);
+                refreshQuestions();
+                homePanel.select(id);
+            } catch (IllegalStateException e) {
+                Popups.Message.error(homePanel, Assets.Texts.get("admin.levelTooSmall", QuestionBank.MIN_PER_LEVEL,
+                        Assets.Texts.level(existing.level())), Assets.Texts.get("admin.levelTooSmallFix"));
+            } catch (IOException e) {
+                saveFailed();
+            }
+        });
+    }
+
+    /**
+     * Deletes a question after confirmation, unless too few questions would remain (FR-67, FR-68).
+     */
+    @Override
+    public void deleteRequested(int id) {
+        Question question = bank.questions().stream().filter(q -> q.id() == id).findFirst().orElse(null);
+        if (question == null || !admin.isAdmin()) {
+            return;
+        }
+        switch (bank.deleteProblem(id)) {
+            case TOO_FEW_TOTAL -> Popups.Message.error(homePanel, Assets.Texts.get("admin.tooFewTotal", QuestionBank.MIN_TOTAL),
+                    Assets.Texts.get("admin.tooFewFix"));
+            case TOO_FEW_AT_LEVEL -> Popups.Message.error(homePanel, Assets.Texts.get("admin.tooFewLevel",
+                    QuestionBank.MIN_PER_LEVEL, Assets.Texts.level(question.level())), Assets.Texts.get("admin.tooFewFix"));
+            case ALLOWED -> {
+                if (Popups.Message.confirm(homePanel, Assets.Texts.get("admin.confirmDelete", id, question.text()))) {
+                    try {
+                        bank.delete(id);
+                        activity.recordQuestion(ActivityLog.Kind.QUESTION_DELETED, question, null);
+                        refreshQuestions();
+                    } catch (IOException e) {
+                        saveFailed();
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Import: reads the chosen CSV file or Excel workbook, shows what importing it would do and every row with an
+     * error, and imports the questions the way the admin chose (add or replace). The bank is saved once (FR-68).
+     */
+    @Override
+    public void importRequested() {
+        if (!admin.isAdmin()) {
+            return;
+        }
+        Optional<java.nio.file.Path> file = ImportDialog.chooseImportFile(homePanel);
+        if (file.isEmpty()) {
+            return;
+        }
+        // The file is read away from the screen while the reading card shows its name (F28).
+        java.nio.file.Path chosen = file.get();
+        Runnable reading = homePanel.showReading(chosen.getFileName().toString());
+        new swing.SwingWorker<QuestionFile.Contents, Void>() {
+            @Override
+            protected QuestionFile.Contents doInBackground() throws Exception {
+                long started = System.nanoTime();
+                QuestionFile.Contents read = QuestionFileCreator.forFile(chosen).load(chosen);
+                // A short file is read at once: the card stays a moment, so it is seen.
+                long left = READING_AT_LEAST_MS - (System.nanoTime() - started) / 1_000_000;
+                if (left > 0) {
+                    Thread.sleep(left);
+                }
+                return read;
+            }
+
+            @Override
+            protected void done() {
+                reading.run();
+                try {
+                    showImport(chosen, get());
+                } catch (java.util.concurrent.ExecutionException e) {
+                    if (e.getCause() instanceof QuestionFile.NotAQuestionFileException wrong) {
+                        Popups.Message.error(homePanel, Assets.Texts.get("import.notQuestions." + wrong.reason().name()),
+                                Assets.Texts.get("import.notQuestionsFix"));
+                    } else {
+                        Popups.Message.error(homePanel, Assets.Texts.get("import.cannotRead"),
+                                Assets.Texts.get("import.cannotReadFix"));
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        }.execute();
+    }
+
+    /** How long the reading card shows at least, in milliseconds. */
+    private static final long READING_AT_LEAST_MS = 700;
+
+    /**
+     * Shows what importing the file that was read would do, and imports it the way the admin chose.
+     *
+     * @param file     the file
+     * @param contents what was read from it
+     */
+    private void showImport(java.nio.file.Path file, QuestionFile.Contents contents) {
+        Optional<java.nio.file.Path> chosenFile = Optional.of(file);
+        ImportDialog.show(homePanel, chosenFile.get().getFileName().toString(), contents,
+                mode -> bank.planImport(contents.questions(), mode)).ifPresent(plan -> {
+            try {
+                int added = bank.importQuestions(plan);
+                // The questions the import added are the newest of the bank; the log keeps them to show them.
+                List<Question> all = bank.questions();
+                activity.recordImport(plan.mode() == QuestionBank.ImportMode.REPLACE ? ActivityLog.Kind.BANK_REPLACED
+                        : ActivityLog.Kind.QUESTIONS_IMPORTED, String.valueOf(chosenFile.get().getFileName()),
+                        all.subList(Math.max(0, all.size() - added), all.size()));
+                refreshQuestions();
+                homePanel.showDone(added == 1 ? Assets.Texts.get("import.doneOne")
+                        : Assets.Texts.get("import.done", added));
+                homePanel.showAdded(all.subList(Math.max(0, all.size() - added), all.size()).stream()
+                        .map(Question::id).toList(), contents.problems().size(),
+                        plan.mode() == QuestionBank.ImportMode.REPLACE);
+            } catch (IllegalStateException e) {
+                Popups.Message.error(homePanel, Assets.Texts.get("import.tooFewTotal", QuestionBank.MIN_TOTAL),
+                        Assets.Texts.get("admin.tooFewFix"));
+            } catch (IOException e) {
+                saveFailed();
+            }
+        });
+    }
+
+    /**
+     * Export: writes every question of the bank to a CSV file or an Excel workbook the admin chooses.
+     */
+    @Override
+    public void exportRequested() {
+        if (!admin.isAdmin()) {
+            return;
+        }
+        ImportDialog.chooseExportFile(homePanel).ifPresent(file -> {
+            try {
+                bank.export(QuestionFileCreator.forFile(file), file);
+                activity.record(ActivityLog.Kind.QUESTIONS_EXPORTED, bank.questions().size(), file.getFileName());
+                int exported = bank.questions().size();
+                homePanel.showDone(exported == 1 ? Assets.Texts.get("export.doneOne", file.getFileName())
+                        : Assets.Texts.get("export.done", exported, file.getFileName()));
+            } catch (IOException | IllegalStateException e) {
+                Popups.Message.error(homePanel, Assets.Texts.get("export.failed"), Assets.Texts.get("export.failedFix"));
+            }
+        });
+    }
+
+    /**
+     * The bank file could not be written; the change was undone by the bank (FR-68).
+     */
+    private void saveFailed() {
+        Popups.Message.error(homePanel, Assets.Texts.get("admin.saveFailed"), Assets.Texts.get("admin.saveFailedFix"));
+        refreshQuestions();
+    }
+
+    /**
+     * Runs slow work off the Swing thread, then hands the result (or an error dialog) back on the Swing thread.
+     */
+    private <T> void runInBackground(Supplier<T> work, Consumer<T> onResult, Runnable onError) {
+        new SwingWorker<T, Void>() {
+            @Override
+            protected T doInBackground() {
+                return work.get();
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    onResult.accept(get());
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    onError.run();
+                } catch (ExecutionException e) {
+                    onError.run();
+                    Popups.Message.unexpectedError(loginPanel, e.getCause());
+                }
+            }
+        }.execute();
     }
 }
