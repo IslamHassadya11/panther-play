@@ -3712,6 +3712,8 @@ public final class BoardPanel extends JPanel {
 
         private static final double FADE_IN = 180;
         private static final double FADE_OUT = 320;
+        /** The room kept between the panel and the edges of the board. */
+        private static final double EDGE = 8;
 
         /**
          * Paints the message as a comic panel: a yellow caption strip ("Meanwhile, on the board…"), the player's
@@ -3758,9 +3760,14 @@ public final class BoardPanel extends JPanel {
                 g.fill(new RoundRectangle2D.Double(area.getX(), area.getY(), area.getWidth(), area.getHeight(),
                         24, 24));
             }
+            // On a small board (a phone) the whole panel is made smaller until it fits on the board with its shadow,
+            // so the parts of the screen around the board never cover it.
+            double fit = Math.min(1, Math.min((area.getWidth() - 2 * EDGE) / (width + 7),
+                    (area.getHeight() - 2 * EDGE) / (height + 9)));
+            fit = Math.max(0.2, fit);
             g.translate(area.getCenterX(), area.getCenterY());
             g.rotate(-0.012);
-            g.scale(pop, pop);
+            g.scale(pop * fit, pop * fit);
             Frame frame = new Frame(-width / 2, -height / 2, width, height, strip, pad, rtl);
             double x = frame.x();
             double y = frame.y();
