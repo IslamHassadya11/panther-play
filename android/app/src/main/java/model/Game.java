@@ -1405,13 +1405,6 @@ public final class Game {
         }
 
         /**
-         * @return number of fixed arrow squares
-         */
-        public int arrowSquares() {
-            return arrowSquares;
-        }
-
-        /**
          * @return question squares per question difficulty (easy/medium/hard)
          */
         public int questionSquaresPerDifficulty() {
@@ -1430,13 +1423,6 @@ public final class Game {
          */
         public int surpriseSquares() {
             return surpriseSquares;
-        }
-
-        /**
-         * @return number of fixed start squares
-         */
-        public int startSquares() {
-            return startSquares;
         }
 
         /**

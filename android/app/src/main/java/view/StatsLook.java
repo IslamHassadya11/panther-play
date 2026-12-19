@@ -355,31 +355,6 @@ final class StatsLook {
     }
 
     /**
-     * Puts a field on a white face with a rounded lilac outline, as the search of the Question Magnifier.
-     */
-    static JComponent outlined(JComponent field, int width) {
-        JPanel box = new JPanel(new BorderLayout()) {
-            @Override
-            protected void paintComponent(Graphics g) {
-                Graphics2D g2 = (Graphics2D) g.create();
-                g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-                RoundRectangle2D shape = new RoundRectangle2D.Double(1, 1, getWidth() - 2, getHeight() - 2, 10, 10);
-                g2.setColor(dark() ? Theme.surface() : Color.WHITE);
-                g2.fill(shape);
-                g2.setColor(fill(LILAC_STRONG));
-                g2.setStroke(new BasicStroke(2f));
-                g2.draw(shape);
-                g2.dispose();
-            }
-        };
-        box.setOpaque(false);
-        box.setBorder(BorderFactory.createEmptyBorder(2, 10, 2, 10));
-        box.add(field, BorderLayout.CENTER);
-        box.setPreferredSize(new Dimension(width, 40));
-        return box;
-    }
-
-    /**
      * The titles of the columns of the magnifier's table: small grey violet capitals.
      */
     static final class HeadCell extends JLabel implements TableCellRenderer {

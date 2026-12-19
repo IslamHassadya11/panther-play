@@ -205,10 +205,6 @@ public final class SettingsPanel extends Widgets.Background {
     private final Keys.Chip effectsOff = new Keys.Chip(Assets.Texts.get("settings.off"), gameFace, gameSide);
     private final Keys.Chip timerOn = new Keys.Chip(Assets.Texts.get("settings.on"), gameFace, gameSide);
     private final Keys.Chip timerOff = new Keys.Chip(Assets.Texts.get("settings.off"), gameFace, gameSide);
-    private final Keys.Chip soundOn = new Keys.Chip(Assets.Texts.get("settings.on"), SOUND_FACE, SOUND_PINK);
-    private final Keys.Chip soundOff = new Keys.Chip(Assets.Texts.get("settings.off"), SOUND_FACE, SOUND_PINK);
-    private final Keys.Chip musicOn = new Keys.Chip(Assets.Texts.get("settings.on"), SOUND_FACE, SOUND_PINK);
-    private final Keys.Chip musicOff = new Keys.Chip(Assets.Texts.get("settings.off"), SOUND_FACE, SOUND_PINK);
     private final Keys.Chip colorHelpOn = new Keys.Chip(Assets.Texts.get("settings.on"), LOOK_FACE, LOOK_SIDE);
     private final Keys.Chip colorHelpOff = new Keys.Chip(Assets.Texts.get("settings.off"), LOOK_FACE, LOOK_SIDE);
     private final Keys.Chip readOn = new Keys.Chip(Assets.Texts.get("settings.on"), SOUND_FACE, SOUND_PINK);

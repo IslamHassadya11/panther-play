@@ -1113,13 +1113,6 @@ public final class Assets {
         }
 
         /**
-         * @return the place of the track that plays in {@link #tracks()}, or -1 while each screen plays its theme
-         */
-        public static int currentTrack() {
-            return current;
-        }
-
-        /**
          * @return what plays now, for the music bar: the track of the list, or the theme of the screen
          */
         public static Optional<Track> nowPlaying() {

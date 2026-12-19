@@ -1419,13 +1419,6 @@ public final class GamePanel extends Widgets.Background implements Game.Listener
     }
 
     /**
-     * @return the turn order, in this screen's coordinates
-     */
-    public Rectangle spotOfTurnOrder() {
-        return SwingUtilities.convertRectangle(playersList.getParent(), playersList.getBounds(), this);
-    }
-
-    /**
      * @param inBoard an area of the board panel
      * @return the same area in this screen's coordinates
      */
@@ -1624,13 +1617,6 @@ public final class GamePanel extends Widgets.Background implements Game.Listener
         viewKeys.get(shown).setSelected(true);
         board.setViewMode(shown);
         followTurn.setEnabled(shown == BoardPanel.ViewMode.RAISED);
-    }
-
-    /**
-     * @return how the board is looked at
-     */
-    public BoardPanel.ViewMode boardView() {
-        return board.viewMode();
     }
 
     /**

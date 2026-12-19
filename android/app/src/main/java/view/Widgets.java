@@ -810,36 +810,6 @@ public final class Widgets {
         }
 
         /**
-         * @param combo a drop-down to style
-         */
-        public static void styleComboBox(JComboBox<?> combo) {
-            combo.setFont(Theme.Fonts.baseFont(18, false));
-            combo.setBackground(Theme.surfaceHighlight());
-            combo.setForeground(Theme.text());
-            combo.setFocusable(false);
-            combo.setUI(new Keys.DropDownLook(() -> Keys.arrowButton(32, 32, (g2, arrow) -> {
-                // The arrow box has the face of the drop-down, a thin line next to the value and a filled triangle.
-                g2.setColor(Theme.surfaceHighlight());
-                g2.fillRect(0, 0, arrow.getWidth(), arrow.getHeight());
-                g2.setColor(Theme.gridColor());
-                g2.drawLine(0, 4, 0, arrow.getHeight() - 5);
-                double cx = arrow.getWidth() / 2.0;
-                double cy = arrow.getHeight() / 2.0;
-                Path2D p = new Path2D.Double();
-                p.moveTo(cx - 6, cy - 3);
-                p.lineTo(cx + 6, cy - 3);
-                p.lineTo(cx, cy + 4);
-                p.closePath();
-                g2.setColor(Theme.text());
-                g2.fill(p);
-            }), null));
-            combo.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(Theme.gridColor(), 2, true),
-                    BorderFactory.createEmptyBorder(2, 6, 2, 0)));
-            Dimension size = combo.getPreferredSize();
-            combo.setPreferredSize(new Dimension(size.width + 24, 42));
-        }
-
-        /**
          * Large rows, bold centered column titles with the sort arrow, horizontal lines only.
          *
          * @param table the table

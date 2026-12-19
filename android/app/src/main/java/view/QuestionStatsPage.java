@@ -368,19 +368,6 @@ public final class QuestionStatsPage extends JDialog {
     }
 
     /**
-     * @return the three numbers of the whole bank, one under the other
-     */
-    private static JComponent numbers(List<QuestionStats.Result> all, List<QuestionStats.Result> asked) {
-        QuestionStats.Total total = QuestionStats.total(asked);
-        JPanel numbers = new JPanel(new GridLayout(3, 1, 0, 8));
-        numbers.setOpaque(false);
-        numbers.add(number(percent(total.percentRight()), Assets.Texts.get("stats.right")));
-        numbers.add(number(String.valueOf(total.answered()), Assets.Texts.get("stats.answers")));
-        numbers.add(number(Assets.Texts.directional(asked.size() + " / " + all.size()), Assets.Texts.get("stats.asked")));
-        return numbers;
-    }
-
-    /**
      * @return a big number with its caption next to it
      */
     private static JComponent number(String value, String caption) {

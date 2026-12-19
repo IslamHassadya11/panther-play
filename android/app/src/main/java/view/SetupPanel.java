@@ -1672,21 +1672,6 @@ public final class SetupPanel extends Widgets.Background {
         }
 
         /**
-         * Moves a window so it is completely on the usable screen, never behind the taskbar.
-         */
-        private void keepAboveTaskbar(Window window) {
-            GraphicsConfiguration screen = getGraphicsConfiguration();
-            if (screen == null) {
-                return;
-            }
-            Rectangle usable = usableScreen(screen);
-            Rectangle r = window.getBounds();
-            int x = Math.max(usable.x, Math.min(r.x, usable.x + usable.width - r.width));
-            int y = Math.max(usable.y, Math.min(r.y, usable.y + usable.height - r.height));
-            window.setLocation(x, y);
-        }
-
-        /**
          * Shows the chosen color and tells the setup screen.
          */
         void pick(Player.Color picked) {

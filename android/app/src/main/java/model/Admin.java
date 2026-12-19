@@ -111,13 +111,6 @@ public final class Admin {
     }
 
     /**
-     * @return who is using the program: a guest or the logged-in admin
-     */
-    public Role role() {
-        return role;
-    }
-
-    /**
      * @return {@code true} while the administrator is logged in
      */
     public boolean isAdmin() {
