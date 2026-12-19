@@ -11,6 +11,7 @@ import java.nio.file.Path;
 
 import model.Settings;
 import view.Sounds;
+import view.Speech;
 import view.Stage;
 import view.Texts;
 import view.Ui;
@@ -36,6 +37,7 @@ public class MainActivity extends Activity {
         Ui.init(this);
         Texts.init(this);
         Sounds.init(this);
+        Speech.init(this);
         Stage stage = new Stage(this);
         // The app draws under the status bar and the navigation bar; its screens keep clear of them.
         stage.setOnApplyWindowInsetsListener((view, insets) -> {

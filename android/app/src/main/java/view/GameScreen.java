@@ -129,6 +129,16 @@ public final class GameScreen extends FrameLayout implements Game.Listener {
         menu.setContentDescription(Texts.get("game.phone.menu"));
         menu.setOnClickListener(v -> openMenu());
         top.addView(menu);
+        if (game.isTestGame()) {
+            // The strip of a test game, as on the computer: it is not saved to the history.
+            TextView banner = Widgets.label(context, Texts.get("test.banner"), 13, true, 0xFFFFFFFF);
+            banner.setGravity(android.view.Gravity.CENTER);
+            banner.setPadding(Ui.dp(8), Ui.dp(4), Ui.dp(8), Ui.dp(4));
+            banner.setBackground(new android.graphics.drawable.GradientDrawable(
+                    android.graphics.drawable.GradientDrawable.Orientation.LEFT_RIGHT,
+                    new int[]{0xFFFF4FB8, 0xFF8B5CF6, 0xFF2CE5FF}));
+            column.addView(banner, Widgets.wide(0, 6));
+        }
         column.addView(top);
 
         // The small tags.
@@ -298,6 +308,22 @@ public final class GameScreen extends FrameLayout implements Game.Listener {
         return board.isWalking() || dice.isRolling() || showingMoment || stage.hasWindow();
     }
 
+    /** @return {@code true} while a walk, the dice or a moment is still shown; open windows do not count */
+    public boolean isBusyExceptWindows() {
+        return board.isWalking() || dice.isRolling() || showingMoment;
+    }
+
+    /**
+     * Tells that a player of the online match left, lost the connection or came back.
+     *
+     * @param title what happened, in big words
+     * @param text  what it means for the match
+     */
+    public void showPresence(String title, String text) {
+        GameWindows.banner(stage, title, text, Ui.BLUE, 2600, () -> {
+        });
+    }
+
     /**
      * Runs a task as soon as nothing is shown any more.
      *
@@ -351,6 +377,27 @@ public final class GameScreen extends FrameLayout implements Game.Listener {
      */
     public void showQuestion(Player player, Question question, int autoChoice, GameWindows.QuestionListener answers) {
         GameWindows.question(stage, player, question.in(Texts.language().code()), autoChoice, answers);
+    }
+
+    /**
+     * Shows the question window of an online match: the answer shows when the room has it.
+     *
+     * @param mine {@code true} if the player at this phone answers
+     * @return the open window
+     */
+    public GameWindows.Shown showOnlineQuestion(Player player, Question question, boolean mine,
+                                                GameWindows.QuestionListener answers) {
+        return GameWindows.question(stage, player, question.in(Texts.language().code()), -1, answers, true, mine);
+    }
+
+    /**
+     * Shows the surprise window of an online match: it closes when the room says so.
+     *
+     * @param mine {@code true} if the player at this phone closes it
+     * @return the open window
+     */
+    public GameWindows.Shown showOnlineSurprise(Game.SurpriseEvent event, boolean mine, Runnable closed) {
+        return GameWindows.surprise(stage, event, false, closed, true, mine);
     }
 
     /**
@@ -463,6 +510,9 @@ public final class GameScreen extends FrameLayout implements Game.Listener {
     public void turnStarted(Player player, boolean extraRoll) {
         picked = null;
         Sounds.play(Sounds.Effect.TURN);
+        Speech.say(player.isComputer() ? Texts.get("game.computerTurn", player.name())
+                : game.nextRollIsBonus() ? Texts.get("game.bonusRoll", player.name())
+                : Texts.get(extraRoll ? "game.rollAgain" : "game.yourTurn", player.name()));
         refresh();
     }
 
@@ -644,6 +694,8 @@ public final class GameScreen extends FrameLayout implements Game.Listener {
     }
 
     private void addLog(String tag, int color, String text) {
+        // Read aloud reads what happens, as it is written in the log.
+        Speech.say(text);
         log.add(0, new String[]{tag, String.valueOf(color), text});
         if (log.size() > 200) {
             log.remove(log.size() - 1);
@@ -704,7 +756,89 @@ public final class GameScreen extends FrameLayout implements Game.Listener {
         sheet.addView(rules, Widgets.wide(4, 0));
         sheet.addView(settings, Widgets.wide(8, 0));
         sheet.addView(quit, Widgets.wide(8, 0));
+        if (testSheet != null) {
+            // In a test game the menu also opens the admin's test panel, as a sheet from the bottom.
+            Widgets.ComicKey test = new Widgets.ComicKey(context, Texts.upper("test.title"), Widgets.PINK_PURPLE);
+            test.setOnClickListener(v -> {
+                window[0].close();
+                openTestSheet();
+            });
+            sheet.addView(test, Widgets.wide(8, 0));
+        }
         window[0] = stage.sheet(sheet);
+    }
+
+    // ------------------------------------------------------------------ the tutorial
+
+    private TutorialCard tutorialCard;
+
+    /**
+     * Shows the card of the tutorial over the top of the game screen, or takes it away.
+     *
+     * @param card the card, or {@code null} to take it away
+     */
+    public void setTutorialCard(TutorialCard card) {
+        if (tutorialCard != null) {
+            removeView(tutorialCard);
+        }
+        tutorialCard = card;
+        if (card != null) {
+            LayoutParams params = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, android.view.Gravity.TOP);
+            params.setMargins(Ui.dp(10), Ui.dp(6), Ui.dp(10), 0);
+            addView(card, params);
+        }
+    }
+
+    /**
+     * Points the tutorial at a part of the screen: squares of the board, the dice, or the player card.
+     *
+     * @param cells       the squares, or an empty list
+     * @param diceSpot    {@code true} to point at the dice and ROLL DICE
+     * @param playerSpot  {@code true} to point at the player card with the turn timer
+     */
+    public void tutorialSpot(List<model.Board.GridPosition> cells, boolean diceSpot, boolean playerSpot) {
+        board.setSpot(cells);
+        ring(dice, diceSpot);
+        ring(roll, diceSpot);
+        ring(playerCard, playerSpot);
+    }
+
+    private static void ring(View view, boolean on) {
+        if (!on) {
+            view.setForeground(null);
+            return;
+        }
+        android.graphics.drawable.GradientDrawable ring = new android.graphics.drawable.GradientDrawable();
+        ring.setCornerRadius(Ui.dp(14));
+        ring.setStroke(Ui.dp(4), 0xFFFFB020);
+        view.setForeground(ring);
+    }
+
+    /** The admin's test panel of a test game, or {@code null}. */
+    private TestSheet testSheet;
+    private Stage.Window testWindow;
+
+    /**
+     * Shows the admin's test panel in a test game: MENU opens it, and on the board panthers can be taken to any square
+     * and squares changed.
+     *
+     * @param sheet the test panel
+     */
+    public void setTestSheet(TestSheet sheet) {
+        testSheet = sheet;
+        board.setTestEdits(sheet);
+    }
+
+    /** Opens the test panel, or builds it again with the new state when it is open. */
+    private void openTestSheet() {
+        if (testWindow != null) {
+            testWindow.close();
+        }
+        if (game.isOver()) {
+            return;
+        }
+        testWindow = stage.sheet(testSheet.build(getContext(), this::openTestSheet));
     }
 
     // ------------------------------------------------------------------ the player card

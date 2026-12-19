@@ -513,7 +513,7 @@ public final class StartScreens {
             } else {
                 title.setText(song.title());
                 artist.setText(song.artist());
-                cover.setImageBitmap(Ui.image("music/covers/" + song.cover()));
+                cover.setImageBitmap(Ui.image(Sounds.coverOf(song)));
             }
             pause.setSign(playing ? "⏸" : "▶", Ui.LIGHT_PURPLE);
         }

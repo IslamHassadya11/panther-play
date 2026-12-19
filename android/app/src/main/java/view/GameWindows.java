@@ -43,7 +43,8 @@ public final class GameWindows {
     public interface QuestionListener {
         /**
          * @param index the answer chosen
-         * @return the answer as the game judged it
+         * @return the answer as the game judged it, or {@code null} in an online match: the window then shows it
+         *         when the room has it ({@link Shown#reveal})
          */
         Game.Answer answerChosen(int index);
 
@@ -62,9 +63,55 @@ public final class GameWindows {
      * @param autoChoice the answer the computer gives, or -1 when a person answers
      * @param listener   told the choice and when it closes
      */
-    public static void question(Stage stage, Player player, Question question, int autoChoice,
-                                QuestionListener listener) {
+    public static Shown question(Stage stage, Player player, Question question, int autoChoice,
+                                 QuestionListener listener) {
+        return question(stage, player, question, autoChoice, listener, false, true);
+    }
+
+    /**
+     * An open question or surprise window of an online match: it shows the answer and closes when the room says so.
+     */
+    public static final class Shown {
+        private Stage.Window window;
+        private java.util.function.Consumer<Game.Answer> reveal = answer -> {
+        };
+
+        /** @param answer the answer the room judged: the window shows it */
+        public void reveal(Game.Answer answer) {
+            reveal.accept(answer);
+        }
+
+        /** Closes the window. */
+        public void close() {
+            if (window != null && window.isOpen()) {
+                window.close();
+            }
+        }
+
+        /** @return {@code true} while it is open */
+        public boolean isOpen() {
+            return window != null && window.isOpen();
+        }
+    }
+
+    /**
+     * Opens the question window, on this phone or in an online match.
+     *
+     * @param remote {@code true} in an online match: the answer is shown when the room has it, and the window
+     *               closes when the room says so
+     * @param mine   {@code true} if the player at this phone answers (always {@code true} off line)
+     * @return the open window
+     */
+    public static Shown question(Stage stage, Player player, Question question, int autoChoice,
+                                 QuestionListener listener, boolean remote, boolean mine) {
+        Shown shown = new Shown();
         Context context = stage.getContext();
+        // Read aloud reads the question and its four answers.
+        StringBuilder read = new StringBuilder(question.text());
+        for (int i = 0; i < question.answers().size(); i++) {
+            read.append(". ").append((char) ('A' + i)).append(": ").append(question.answers().get(i));
+        }
+        Speech.sayNow(read.toString());
         LinearLayout card = Widgets.card(context);
         LinearLayout head = Widgets.row(context);
         head.addView(StartScreens.picture(context, Ui.image("images/icons/quiz_master.png"), 56));
@@ -92,12 +139,14 @@ public final class GameWindows {
         go.setVisibility(View.GONE);
         Stage.Window[] window = new Stage.Window[1];
         boolean[] answered = {false};
-        IntFunction<Void> choose = index -> {
-            if (answered[0]) {
-                return null;
+        boolean[] revealed = {false};
+        java.util.function.Consumer<Game.Answer> show = answer -> {
+            if (revealed[0]) {
+                return;
             }
+            revealed[0] = true;
             answered[0] = true;
-            Game.Answer answer = listener.answerChosen(index);
+            int index = answer.chosenIndex();
             boolean right = answer.wasCorrect();
             Sounds.play(right ? Sounds.Effect.RIGHT : Sounds.Effect.WRONG);
             for (int i = 0; i < keys.size(); i++) {
@@ -126,13 +175,24 @@ public final class GameWindows {
                         14, false, Ui.text()), Widgets.wide(0, 4));
             }
             feedback.setVisibility(View.VISIBLE);
-            go.setVisibility(View.VISIBLE);
+            go.setVisibility(!remote || mine ? View.VISIBLE : View.GONE);
             if (autoChoice >= 0) {
                 MAIN.postDelayed(() -> {
                     if (window[0].isOpen()) {
                         go.performClick();
                     }
                 }, 2600);
+            }
+        };
+        shown.reveal = show;
+        IntFunction<Void> choose = index -> {
+            if (answered[0]) {
+                return null;
+            }
+            answered[0] = true;
+            Game.Answer answer = listener.answerChosen(index);
+            if (answer != null) {
+                show.accept(answer);
             }
             return null;
         };
@@ -141,13 +201,15 @@ public final class GameWindows {
             AnswerKey key = new AnswerKey(context, LETTERS[i % LETTERS.length], question.answers().get(i),
                     LETTER_COLORS[i % LETTER_COLORS.length]);
             key.setOnClickListener(v -> choose.apply(index));
-            key.setEnabled(autoChoice < 0);
+            key.setEnabled(autoChoice < 0 && mine);
             keys.add(key);
             card.addView(key, Widgets.wide(4, 4));
         }
         card.addView(feedback);
         go.setOnClickListener(v -> {
-            window[0].close();
+            if (!remote) {
+                window[0].close();
+            }
             listener.questionClosed();
         });
         card.addView(go, Widgets.wide(10, 0));
@@ -157,9 +219,11 @@ public final class GameWindows {
         }
         window[0] = stage.open(card, () -> {
         });
+        shown.window = window[0];
         if (autoChoice >= 0) {
             MAIN.postDelayed(() -> choose.apply(autoChoice), 1600);
         }
+        return shown;
     }
 
     /**
@@ -288,6 +352,19 @@ public final class GameWindows {
      * @param closed   told when it closes
      */
     public static void surprise(Stage stage, Game.SurpriseEvent event, boolean computer, Runnable closed) {
+        surprise(stage, event, computer, closed, false, true);
+    }
+
+    /**
+     * Opens the surprise window, on this phone or in an online match.
+     *
+     * @param remote {@code true} in an online match: the window closes when the room says so
+     * @param mine   {@code true} if the player at this phone closes it (always {@code true} off line)
+     * @return the open window
+     */
+    public static Shown surprise(Stage stage, Game.SurpriseEvent event, boolean computer, Runnable closed,
+                                 boolean remote, boolean mine) {
+        Shown shown = new Shown();
         Context context = stage.getContext();
         Surprise surprise = event.surprise();
         LinearLayout card = Widgets.card(context);
@@ -315,17 +392,22 @@ public final class GameWindows {
         Stage.Window[] window = new Stage.Window[1];
         ok.setOnClickListener(v -> {
             if (window[0].isOpen()) {
-                window[0].close();
+                if (!remote) {
+                    window[0].close();
+                }
                 closed.run();
             }
         });
+        ok.setVisibility(!remote || mine ? View.VISIBLE : View.GONE);
         card.addView(ok, Widgets.wide(4, 0));
         window[0] = stage.open(card, () -> {
         });
+        shown.window = window[0];
         Sounds.play(Sounds.Effect.SURPRISE);
         if (computer) {
             MAIN.postDelayed(ok::performClick, 2200);
         }
+        return shown;
     }
 
     // ------------------------------------------------------------------ messages

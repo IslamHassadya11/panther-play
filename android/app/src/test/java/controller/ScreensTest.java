@@ -178,6 +178,75 @@ public class ScreensTest {
         app.settingsChosen();
         idle(300);
         shot(activity, "17_settings");
+        // The sound part of Settings: where the music comes from, and read aloud.
+        android.widget.ScrollView scroll = findScroll(activity.getWindow().getDecorView());
+        if (scroll != null) {
+            scroll.scrollTo(0, 2600);
+            idle(200);
+            shot(activity, "18_settings_sound");
+        }
+        // First person with the minimap.
+        app.showMenu();
+        idle(300);
+        app.startRequested(Game.Level.MEDIUM, Game.Mode.CLASSIC, setups);
+        idle(12000);
+        view.GameScreen again = (view.GameScreen) app.stage().screen();
+        again.setViewMode(view.BoardView.ViewMode.FIRST_PERSON, false);
+        idle(400);
+        shot(activity, "19_first_person_minimap");
+        // Play Online.
+        app.onlineChosen();
+        idle(400);
+        shot(activity, "20_online");
+        // The tutorial: its first step, then its fourth.
+        app.howToPlayChosen();
+        idle(800);
+        shot(activity, "21_tutorial_1");
+        java.lang.reflect.Field tutorialField = AppController.class.getDeclaredField("tutorial");
+        tutorialField.setAccessible(true);
+        Object tutorial = tutorialField.get(app);
+        for (int i = 0; i < 3; i++) {
+            ((view.TutorialCard.Listener) tutorial).nextChosen();
+            idle(300);
+        }
+        shot(activity, "22_tutorial_4");
+        app.tutorialEnded();
+        idle(300);
+        // A test game of the admin, with its test panel.
+        java.lang.reflect.Field testField = AppController.class.getDeclaredField("testGame");
+        testField.setAccessible(true);
+        java.lang.reflect.Field adminField = AppController.class.getDeclaredField("admin");
+        adminField.setAccessible(true);
+        model.Admin admin = (model.Admin) adminField.get(app);
+        admin.ensureDefaultAccount();
+        boolean loggedIn = admin.login("admin", "PantherLudo-Admin-2026".toCharArray()).isSuccess();
+        System.out.println("admin logged in: " + loggedIn);
+        if (loggedIn) {
+            testField.setBoolean(app, true);
+            app.startRequested(Game.Level.MEDIUM, Game.Mode.CLASSIC, setups);
+            idle(12000);
+            view.GameScreen test = (view.GameScreen) app.stage().screen();
+            java.lang.reflect.Method open = view.GameScreen.class.getDeclaredMethod("openTestSheet");
+            open.setAccessible(true);
+            open.invoke(test);
+            idle(500);
+            shot(activity, "23_test_panel");
+        }
+    }
+
+    private static android.widget.ScrollView findScroll(View view) {
+        if (view instanceof android.widget.ScrollView scroll) {
+            return scroll;
+        }
+        if (view instanceof android.view.ViewGroup group) {
+            for (int i = group.getChildCount() - 1; i >= 0; i--) {
+                android.widget.ScrollView found = findScroll(group.getChildAt(i));
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
     }
 
     private static Player.Color color(String name) {

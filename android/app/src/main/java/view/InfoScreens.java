@@ -92,6 +92,9 @@ public final class InfoScreens {
             looks.add(each.name());
             lookNames.add(Texts.get("settings.board." + each.name()));
         }
+        look.addView(choiceRow(context, Texts.get("settings.name.minimap"), List.of("ROUND", "FLAT"),
+                List.of(Texts.get("settings.minimap.ROUND"), Texts.get("settings.minimap.FLAT")),
+                settings.get(Settings.MINIMAP, "ROUND"), v -> listener.settingChanged(Settings.MINIMAP, v)));
         look.addView(choiceRow(context, Texts.get("settings.name.board"), looks, lookNames,
                 settings.get(Settings.BOARD_LOOK, "LIGHT"), v -> listener.settingChanged(Settings.BOARD_LOOK, v)));
         boolean atNight = "NIGHT".equals(settings.get(Settings.TIME_OF_DAY, ""))
@@ -135,6 +138,23 @@ public final class InfoScreens {
                 Sounds.songs().size()), settings.isOn(Settings.MUSIC), on -> listener.settingChanged(Settings.MUSIC,
                 String.valueOf(on))));
         sound.addView(slider(context, settings, Settings.MUSIC_VOLUME, 60, listener));
+        // Where the music comes from: the songs, the game's themes, both, or none, as in the computer's Sound window.
+        List<String> sources = new ArrayList<>();
+        List<String> sourceNames = new ArrayList<>();
+        for (Sounds.Source each : Sounds.Source.values()) {
+            sources.add(each.name());
+            sourceNames.add(Texts.get("settings.source." + each.name()));
+        }
+        sound.addView(choiceRow(context, Texts.get("settings.soundWindow"), sources, sourceNames,
+                Sounds.source().name(), v -> listener.settingChanged(Settings.MUSIC_SOURCE, v)));
+        // Read aloud with the phone's own voice, and how fast it reads.
+        sound.addView(switchRow(context, Texts.get("settings.name.readAloud"), Texts.get("settings.readAloudPhone"),
+                settings.isSwitchedOn(Settings.READ_ALOUD), on -> listener.settingChanged(Settings.READ_ALOUD,
+                        String.valueOf(on))));
+        sound.addView(choiceRow(context, Texts.get("settings.name.readSpeed"), List.of("SLOW", "NORMAL", "FAST"),
+                List.of(Texts.get("settings.speed.SLOW"), Texts.get("settings.speed.NORMAL"),
+                        Texts.get("settings.speed.FAST")), settings.get(Settings.READ_SPEED, "NORMAL"),
+                v -> listener.settingChanged(Settings.READ_SPEED, v)));
         sound.addView(switchRow(context, Texts.get("settings.songs.shuffle"), null,
                 settings.isSwitchedOn(Settings.SHUFFLE), on -> listener.settingChanged(Settings.SHUFFLE,
                         String.valueOf(on))));
@@ -258,7 +278,7 @@ public final class InfoScreens {
         LinearLayout row = Widgets.row(context);
         row.setBackground(GameWindows.rounded(Ui.field(), Ui.alpha(Ui.ink(), 0.4)));
         row.setPadding(Ui.dp(8), Ui.dp(6), Ui.dp(8), Ui.dp(6));
-        android.widget.ImageView cover = StartScreens.picture(context, Ui.image("music/covers/" + song.cover()), 44);
+        android.widget.ImageView cover = StartScreens.picture(context, Ui.image(Sounds.coverOf(song)), 44);
         cover.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
         row.addView(cover);
         LinearLayout words = Widgets.column(context);

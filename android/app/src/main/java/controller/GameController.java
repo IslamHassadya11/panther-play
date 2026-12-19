@@ -45,6 +45,8 @@ final class GameController implements Game.Listener, GameScreen.Listener {
     private boolean timerEnabled;
     private boolean running = true;
     private boolean paused;
+    /** {@code true} while the admin stopped the countdown on the test panel. */
+    private boolean testPaused;
     private long lastTick = System.nanoTime();
     private Runnable autoPlay;
     private Runnable autoMove;
@@ -87,6 +89,9 @@ final class GameController implements Game.Listener, GameScreen.Listener {
 
     /** Stops the match's timers and stops listening to it. */
     void stop() {
+        if (online != null) {
+            online.stop();
+        }
         running = false;
         main.removeCallbacksAndMessages(null);
         game.removeListener(this);
@@ -130,8 +135,63 @@ final class GameController implements Game.Listener, GameScreen.Listener {
 
     // ------------------------------------------------------------------ the user
 
+    // ------------------------------------------------------------------ online
+
+    /** The online side of the match, or {@code null} for a match on this phone. */
+    private OnlinePlay online;
+
+    /**
+     * Plays this match online: what the player here presses goes to the room, and the room's commands change the
+     * match.
+     *
+     * @param side the online side of the match
+     */
+    void playOnline(OnlinePlay side) {
+        online = side;
+        side.start(screen);
+    }
+
+    /** @return the online side of the match, or {@code null} */
+    OnlinePlay online() {
+        return online;
+    }
+
+    /**
+     * The room said the computer now plays for a player, or no longer does.
+     *
+     * @param player the player
+     * @param on     {@code true} if the computer plays for the player
+     */
+    void computerPlays(Player player, boolean on) {
+        if (player == null) {
+            return;
+        }
+        if (on) {
+            computerPlaysFor.add(player);
+            screen.showAutoPlay(player);
+        } else {
+            computerPlaysFor.remove(player);
+        }
+        showWhoPlays();
+    }
+
+    /** A command of the room changed the match: the turn timer starts again. */
+    void playerActed() {
+        restartTimer();
+        showWhoPlays();
+    }
+
+    /** A player of the online match left, lost the connection or came back. */
+    void onlineChanged() {
+        showWhoPlays();
+    }
+
     @Override
     public void rollRequested() {
+        if (online != null) {
+            online.rollPressed();
+            return;
+        }
         runSafely(() -> {
             if (!isRunning() || computerOpponentActs()) {
                 return;
@@ -148,6 +208,10 @@ final class GameController implements Game.Listener, GameScreen.Listener {
 
     @Override
     public void pieceChosen(Piece piece) {
+        if (online != null) {
+            online.piecePressed(piece);
+            return;
+        }
         runSafely(() -> {
             if (!isRunning() || screen.isBusy() || computerOpponentActs()) {
                 return;
@@ -165,6 +229,10 @@ final class GameController implements Game.Listener, GameScreen.Listener {
 
     @Override
     public void takeBackRequested() {
+        if (online != null) {
+            online.rollPressed();
+            return;
+        }
         Player player = game.playerToAct();
         computerPlaysFor.remove(player);
         if (autoPlay != null) {
@@ -191,6 +259,10 @@ final class GameController implements Game.Listener, GameScreen.Listener {
 
     @Override
     public void noticeClosed() {
+        if (online != null) {
+            online.noticePressed();
+            return;
+        }
         runSafely(() -> {
             if (isRunning() && game.phase() == Game.Phase.SHOWING_NOTICE) {
                 game.acknowledgeNotice();
@@ -212,7 +284,8 @@ final class GameController implements Game.Listener, GameScreen.Listener {
         if (running && !game.isOver()) {
             game.eliminateIfDue();
         }
-        if (!running || !timerEnabled || game.isOver() || paused || computerActs() || !playerMustAct()) {
+        if (!running || !timerEnabled || game.isOver() || paused || testPaused || computerActs()
+                || !playerMustAct()) {
             screen.showTimer(turnTimer, timerEnabled && !computerActs());
             return;
         }
@@ -222,6 +295,11 @@ final class GameController implements Game.Listener, GameScreen.Listener {
             view.Sounds.play(view.Sounds.Effect.WARNING);
         }
         screen.showTimer(turnTimer, true);
+        if (turnTimer.isExpired() && online != null) {
+            turnTimer.reset();
+            online.timeRanOut();
+            return;
+        }
         if (turnTimer.isExpired()) {
             Player player = game.playerToAct();
             computerPlaysFor.add(player);
@@ -230,6 +308,54 @@ final class GameController implements Game.Listener, GameScreen.Listener {
             screen.showAutoPlay(player);
             scheduleAutoPlay();
         }
+    }
+
+    // ------------------------------------------------------------------ the turn timer of the test panel
+
+    /** @return {@code true} if the turn timer is on */
+    boolean isTimerOn() {
+        return timerEnabled;
+    }
+
+    /** @param on {@code true} to switch the turn timer of the test game on */
+    void setTestTimerOn(boolean on) {
+        timerEnabled = on;
+        restartTimer();
+    }
+
+    /** @param seconds the length of every turn of the test game */
+    void setTestTurnSeconds(int seconds) {
+        turnTimer.setLimitSeconds(seconds);
+        screen.showTimer(turnTimer, timerEnabled);
+    }
+
+    /** @param seconds the time left in the current turn */
+    void setTestSecondsLeft(int seconds) {
+        turnTimer.setRemainingSeconds(seconds);
+        screen.showTimer(turnTimer, timerEnabled);
+    }
+
+    /** @param pause {@code true} to stop the countdown, {@code false} to go on with it */
+    void setTestPaused(boolean pause) {
+        testPaused = pause;
+        lastTick = System.nanoTime();
+    }
+
+    /**
+     * Ends the time of the current turn now, so the computer plays it.
+     *
+     * @throws IllegalStateException if the player has nothing to do now, or the computer already plays this turn
+     */
+    void testTimeOutNow() {
+        if (!isRunning() || computerActs() || !playerMustAct()) {
+            throw new IllegalStateException("The player has nothing to do now");
+        }
+        Player player = game.playerToAct();
+        computerPlaysFor.add(player);
+        turnTimer.reset();
+        screen.setComputerPlaying(true);
+        screen.showAutoPlay(player);
+        scheduleAutoPlay();
     }
 
     private boolean playerMustAct() {
@@ -247,9 +373,10 @@ final class GameController implements Game.Listener, GameScreen.Listener {
 
     // ------------------------------------------------------------------ the computer
 
-    private boolean computerActs() {
+    boolean computerActs() {
         Player actor = game.playerToAct();
-        return actor.isComputer() || computerPlaysFor.contains(actor);
+        return actor.isComputer() || computerPlaysFor.contains(actor)
+                || online != null && online.isAbsent(actor);
     }
 
     private boolean computerOpponentActs() {
@@ -265,11 +392,15 @@ final class GameController implements Game.Listener, GameScreen.Listener {
     }
 
     private void scheduleAutoMove() {
+        if (online != null) {
+            // Online, the phone that plays for this player sends the only move.
+            return;
+        }
         if (autoMove != null) {
             main.removeCallbacks(autoMove);
         }
         autoMove = () -> screen.runWhenIdle(() -> runSafely(() -> {
-            if (isRunning() && hasOnlyMove()) {
+            if (isRunning() && hasOnlyMove() && online == null) {
                 game.move(game.legalMoves().get(0).piece());
             }
         }));
@@ -277,7 +408,7 @@ final class GameController implements Game.Listener, GameScreen.Listener {
     }
 
     private void scheduleAutoPlay() {
-        if (!computerActs()) {
+        if (online != null || !computerActs()) {
             return;
         }
         screen.runWhenIdle(() -> {
@@ -285,7 +416,7 @@ final class GameController implements Game.Listener, GameScreen.Listener {
                 main.removeCallbacks(autoPlay);
             }
             autoPlay = () -> runSafely(() -> {
-                if (!isRunning() || !computerActs()) {
+                if (!isRunning() || !computerActs() || online != null) {
                     return;
                 }
                 if (paused || screen.isBusy()) {
@@ -356,6 +487,15 @@ final class GameController implements Game.Listener, GameScreen.Listener {
 
     @Override
     public void questionAsked(Player player, Question question) {
+        if (online != null) {
+            main.post(() -> screen.runWhenIdle(() -> {
+                if (isRunning() && game.phase() == Game.Phase.AWAITING_ANSWER) {
+                    showWhoPlays();
+                    online.showQuestion(player, question);
+                }
+            }));
+            return;
+        }
         main.post(() -> screen.runWhenIdle(() -> {
             if (!isRunning() || game.phase() != Game.Phase.AWAITING_ANSWER) {
                 return;
@@ -385,6 +525,12 @@ final class GameController implements Game.Listener, GameScreen.Listener {
 
     @Override
     public void questionAnswered(Game.Answer answer) {
+        if (online != null) {
+            if (online.isMine(answer.player()) && !computerActs()) {
+                app.questionAnswered(answer);
+            }
+            return;
+        }
         if (!computerActs() && !game.isTestGame()) {
             app.questionAnswered(answer);
         }
@@ -392,6 +538,15 @@ final class GameController implements Game.Listener, GameScreen.Listener {
 
     @Override
     public void surpriseDrawn(Game.SurpriseEvent event) {
+        if (online != null) {
+            main.post(() -> screen.runWhenIdle(() -> {
+                if (isRunning() && game.phase() == Game.Phase.SHOWING_SURPRISE) {
+                    showWhoPlays();
+                    online.showSurprise(event);
+                }
+            }));
+            return;
+        }
         main.post(() -> screen.runWhenIdle(() -> {
             if (!isRunning() || game.phase() != Game.Phase.SHOWING_SURPRISE) {
                 return;

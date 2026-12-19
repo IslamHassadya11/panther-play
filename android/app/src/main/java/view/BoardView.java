@@ -46,6 +46,21 @@ public final class BoardView extends View {
     /** The weather over the board, by day or by night. */
     public enum Weather { CLEAR, CLOUDY, RAIN, THUNDERSTORM }
 
+    /** The looks of the minimap of first person, as on the computer. */
+    public enum MinimapStyle {
+        /** A round window around the panther, turned the way it looks. */
+        ROUND,
+        /** The whole board, small and flat. */
+        FLAT
+    }
+
+    private static MinimapStyle minimap = MinimapStyle.ROUND;
+
+    /** @param style the look of the minimap from now on, on every board */
+    public static void setMinimap(MinimapStyle style) {
+        minimap = style == null ? MinimapStyle.ROUND : style;
+    }
+
     private static BoardLook look = BoardLook.LIGHT;
     private static Weather weather = Weather.CLEAR;
     private static boolean night;
@@ -475,6 +490,58 @@ public final class BoardView extends View {
             drawPanther(canvas, drawn.piece, x, y, cell * 0.95f, drawn.lift);
         }
         paintWeather(canvas, area, true);
+        paintSpot(canvas);
+        paintDragged(canvas);
+    }
+
+    /** The squares the tutorial points at, with a pulsing gold ring. */
+    private void paintSpot(Canvas canvas) {
+        if (spot.isEmpty()) {
+            return;
+        }
+        float pulse = (float) (0.5 + 0.5 * Math.sin(System.currentTimeMillis() / 220.0));
+        paint.setShader(null);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(Ui.dp(2.5f) + pulse * Ui.dp(1.5f));
+        paint.setColor(0xFFFFB020);
+        for (Board.GridPosition p : spot) {
+            RectF r = new RectF(originX + (p.col() + 0.5f) * cell, originY + (p.row() + 0.5f) * cell,
+                    originX + (p.col() + 1.5f) * cell, originY + (p.row() + 1.5f) * cell);
+            r.inset(-cell * 0.06f, -cell * 0.06f);
+            canvas.drawRoundRect(r, cell * 0.2f, cell * 0.2f, paint);
+        }
+        postInvalidateDelayed(40);
+    }
+
+    /** The panther the admin takes across the board, under the finger, and the square under it lit. */
+    private void paintDragged(Canvas canvas) {
+        if (dragged == null || dragAt == null) {
+            return;
+        }
+        int color = Ui.solid(dragged.owner().color().rgb());
+        Square under = squareAt(dragAt.x, dragAt.y);
+        if (under != null) {
+            Board.GridPosition p = under.position();
+            RectF r = new RectF(originX + (p.col() + 0.5f) * cell, originY + (p.row() + 0.5f) * cell,
+                    originX + (p.col() + 1.5f) * cell, originY + (p.row() + 1.5f) * cell);
+            paint.setShader(null);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(Ui.alpha(color, 0.35));
+            canvas.drawRect(r, paint);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(Ui.dp(2.5f));
+            paint.setColor(color);
+            canvas.drawRect(r, paint);
+        }
+        Bitmap statue = Ui.statue(color);
+        if (statue != null) {
+            float h = cell * 1.6f;
+            float w = h * statue.getWidth() / statue.getHeight();
+            pictures.setAlpha(220);
+            canvas.drawBitmap(statue, null, new RectF(dragAt.x - w / 2, dragAt.y - h * 0.9f, dragAt.x + w / 2,
+                    dragAt.y + h * 0.1f), pictures);
+            pictures.setAlpha(255);
+        }
     }
 
     /**
@@ -485,7 +552,7 @@ public final class BoardView extends View {
     private void drawRaised(Canvas canvas, boolean eyes) {
         float units = boardUnits();
         int size = 1100;
-        int key = game.board().hashCode() * 31 + (darkBoard() ? 1 : 0);
+        int key = (game.board().hashCode() * 31 + game.board().changes()) * 31 + (darkBoard() ? 1 : 0);
         if (flatPicture == null || flatPictureKey != key) {
             flatPicture = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
             Canvas flat = new Canvas(flatPicture);
@@ -642,6 +709,111 @@ public final class BoardView extends View {
             drawPanther(canvas, d.piece, p[0], p[1] - p[2] * 0.42f, p[2] * 1.1f, d.lift);
         }
         paintWeather(canvas, area, true);
+        if (eyes) {
+            paintMinimap(canvas, unit);
+        }
+    }
+
+    /**
+     * The minimap in the corner of first person, as on the computer: round around the panther and turned the way it
+     * looks, or the whole board small and flat; the panther as an arrow in its player's color and every other panther
+     * as a dot.
+     *
+     * @param unit how wide a square is in the picture of the board
+     */
+    private void paintMinimap(Canvas canvas, float unit) {
+        if (eyeAt == null) {
+            return;
+        }
+        float d = Math.min(getWidth(), getHeight()) * 0.3f;
+        boolean rtl = getLayoutDirection() == LAYOUT_DIRECTION_RTL;
+        float left = rtl ? getWidth() - Ui.dp(12) - d : Ui.dp(12);
+        float top = getHeight() - Ui.dp(12) - d;
+        RectF box = new RectF(left, top, left + d, top + d);
+        boolean round = minimap == MinimapStyle.ROUND;
+        Path window = new Path();
+        if (round) {
+            window.addOval(box, Path.Direction.CW);
+        } else {
+            window.addRoundRect(box, Ui.dp(12), Ui.dp(12), Path.Direction.CW);
+        }
+        float units = boardUnits();
+        // From the picture of the board to the map.
+        Matrix map = new Matrix();
+        float eyeX = (eyeAt.x + 0.5f) * unit;
+        float eyeY = (eyeAt.y + 0.5f) * unit;
+        if (round) {
+            float scale = d / (units * 0.46f * unit);
+            map.postTranslate(-eyeX, -eyeY);
+            map.postRotate(-eyeHeading);
+            map.postScale(scale, scale);
+            map.postTranslate(box.centerX(), box.centerY() + d * 0.15f);
+        } else {
+            float scale = d / (units * unit);
+            map.postScale(scale, scale);
+            map.postTranslate(left, top);
+        }
+        canvas.save();
+        canvas.clipPath(window);
+        paint.setShader(null);
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(darkBoard() ? 0xFF1E1A3A : 0xFFF7F4FD);
+        canvas.drawRect(box, paint);
+        canvas.save();
+        canvas.concat(map);
+        canvas.drawBitmap(flatPicture, 0, 0, pictures);
+        canvas.restore();
+        // Every panther on the board as a dot in its color.
+        float[] at = new float[2];
+        for (Player player : game.players()) {
+            for (Piece piece : player.pieces()) {
+                if (piece == eyePiece) {
+                    continue;
+                }
+                PointF place = placeOf(piece);
+                at[0] = (place.x + 0.5f) * unit;
+                at[1] = (place.y + 0.5f) * unit;
+                map.mapPoints(at);
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(Ui.solid(player.color().rgb()));
+                canvas.drawCircle(at[0], at[1], d * 0.03f, paint);
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(Ui.dp(1));
+                paint.setColor(Ui.INK);
+                canvas.drawCircle(at[0], at[1], d * 0.03f, paint);
+            }
+        }
+        // The panther the eye looks through, as an arrow the way it looks.
+        at[0] = eyeX;
+        at[1] = eyeY;
+        map.mapPoints(at);
+        float turn = round ? 0 : eyeHeading;
+        canvas.save();
+        canvas.rotate(turn, at[0], at[1]);
+        float s = d * 0.07f;
+        Path arrow = new Path();
+        arrow.moveTo(at[0], at[1] - s);
+        arrow.lineTo(at[0] + s * 0.8f, at[1] + s * 0.8f);
+        arrow.lineTo(at[0], at[1] + s * 0.4f);
+        arrow.lineTo(at[0] - s * 0.8f, at[1] + s * 0.8f);
+        arrow.close();
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(eyePiece == null ? Ui.PURPLE : Ui.solid(eyePiece.owner().color().rgb()));
+        canvas.drawPath(arrow, paint);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(Ui.dp(1.5f));
+        paint.setColor(Ui.INK);
+        canvas.drawPath(arrow, paint);
+        canvas.restore();
+        canvas.restore();
+        // The frame: white, with an ink line.
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(Ui.dp(5));
+        paint.setColor(0xFFFFFFFF);
+        canvas.drawPath(window, paint);
+        paint.setStrokeWidth(Ui.dp(2));
+        paint.setColor(Ui.INK);
+        canvas.drawPath(window, paint);
     }
 
     /**
@@ -1192,18 +1364,146 @@ public final class BoardView extends View {
 
     @Override
     public boolean onTouchEvent(MotionEvent event) {
+        if (testEdits != null && mode == ViewMode.FLAT && game != null && testTouch(event)) {
+            return true;
+        }
         if (event.getAction() == MotionEvent.ACTION_DOWN) {
             return true;
         }
         if (event.getAction() != MotionEvent.ACTION_UP || game == null) {
             return super.onTouchEvent(event);
         }
+        Piece best = pieceAt(event.getX(), event.getY());
+        if (best != null) {
+            listener.pieceTapped(best);
+            performClick();
+        } else if (testEdits != null && mode == ViewMode.FLAT) {
+            Square square = squareAt(event.getX(), event.getY());
+            if (square != null) {
+                testEdits.squareClicked(square);
+            }
+        }
+        return true;
+    }
+
+    // ------------------------------------------------------------------ the test panel and the tutorial
+
+    /**
+     * What the board tells the admin's test panel in a test game: a panther dropped somewhere, a square tapped.
+     */
+    public interface TestEdits {
+
+        /**
+         * @param piece    the panther the admin took
+         * @param square   the square it was dropped on: a square of the board, the home square of its path when it
+         *                 was dropped on the home in the middle, or {@code null} off the track
+         * @param inCastle {@code true} if it was dropped in its own castle
+         */
+        void pantherDropped(Piece piece, Square square, boolean inCastle);
+
+        /** @param square the square the admin tapped */
+        void squareClicked(Square square);
+    }
+
+    private TestEdits testEdits;
+    /** The panther the admin is taking across the board, or {@code null}. */
+    private Piece dragged;
+    private PointF dragAt;
+    private PointF downAt;
+    /** The squares the tutorial points at, or none. */
+    private List<Board.GridPosition> spot = List.of();
+
+    /** @param edits the test panel of a test game, or {@code null} */
+    public void setTestEdits(TestEdits edits) {
+        testEdits = edits;
+        dragged = null;
+        dragAt = null;
+    }
+
+    /** @param cells the squares the tutorial points at now, or an empty list */
+    public void setSpot(List<Board.GridPosition> cells) {
+        spot = cells == null ? List.of() : List.copyOf(cells);
+        invalidate();
+    }
+
+    /** Takes a panther across the flat board in a test game. */
+    private boolean testTouch(MotionEvent event) {
+        float x = event.getX();
+        float y = event.getY();
+        switch (event.getAction()) {
+            case MotionEvent.ACTION_DOWN:
+                downAt = new PointF(x, y);
+                dragged = walker == null ? pieceAt(x, y) : null;
+                dragAt = null;
+                return dragged != null;
+            case MotionEvent.ACTION_MOVE:
+                if (dragged != null && (dragAt != null || Math.hypot(x - downAt.x, y - downAt.y) > Ui.dp(8))) {
+                    dragAt = new PointF(x, y);
+                    getParent().requestDisallowInterceptTouchEvent(true);
+                    invalidate();
+                }
+                return dragged != null;
+            case MotionEvent.ACTION_UP:
+                if (dragged != null && dragAt != null) {
+                    Piece piece = dragged;
+                    dragged = null;
+                    dragAt = null;
+                    invalidate();
+                    drop(piece, x, y);
+                    return true;
+                }
+                dragged = null;
+                dragAt = null;
+                return false;
+            default:
+                dragged = null;
+                dragAt = null;
+                invalidate();
+                return false;
+        }
+    }
+
+    private void drop(Piece piece, float x, float y) {
+        int col = (int) Math.floor((x - originX) / cell - 0.5f);
+        int row = (int) Math.floor((y - originY) / cell - 0.5f);
+        Board board = game.board();
+        if (inside(board.castleArea(piece.owner().seat()), row, col)) {
+            testEdits.pantherDropped(piece, null, true);
+        } else if (inside(board.centerArea(), row, col)) {
+            testEdits.pantherDropped(piece, piece.path().get(piece.lastIndex()), false);
+        } else {
+            testEdits.pantherDropped(piece, squareAt(x, y), false);
+        }
+    }
+
+    private static boolean inside(Board.GridArea area, int row, int col) {
+        return row >= area.row() && row < area.row() + area.rows() && col >= area.col()
+                && col < area.col() + area.cols();
+    }
+
+    /** @return the square of the flat board under a point of the view, or {@code null} */
+    private Square squareAt(float x, float y) {
+        if (mode != ViewMode.FLAT || cell <= 0) {
+            return null;
+        }
+        int col = (int) Math.floor((x - originX) / cell - 0.5f);
+        int row = (int) Math.floor((y - originY) / cell - 0.5f);
+        for (Square square : game.board().squares()) {
+            if (square.position().row() == row && square.position().col() == col) {
+                return square;
+            }
+        }
+        return null;
+    }
+
+    /** @return the panther under a point of the view, the one that may move first, or {@code null} */
+    private Piece pieceAt(float x, float y) {
         Piece best = null;
         double nearest = Double.MAX_VALUE;
         for (Map.Entry<Piece, RectF> area : tapAreas.entrySet()) {
             RectF r = area.getValue();
-            if (r.contains(event.getX(), event.getY())) {
-                double d = Math.hypot(r.centerX() - event.getX(), r.centerY() - event.getY());
+            if (r.contains(x, y)) {
+                double d = Math.hypot(r.centerX() - x, r.centerY() - y);
                 boolean glows = glowing.contains(area.getKey());
                 if (glows) {
                     d -= 10_000;
@@ -1214,11 +1514,7 @@ public final class BoardView extends View {
                 }
             }
         }
-        if (best != null) {
-            listener.pieceTapped(best);
-            performClick();
-        }
-        return true;
+        return best;
     }
 
     @Override

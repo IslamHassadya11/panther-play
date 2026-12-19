@@ -41,6 +41,9 @@ android {
             all {
                 systemProperty 'robolectric.graphicsMode', 'NATIVE'
                 systemProperty 'shots.dir', System.getProperty('shots.dir', "${buildDir}/shots")
+                if (System.getProperty('pantherludo.server') != null) {
+                    systemProperty 'pantherludo.server', System.getProperty('pantherludo.server')
+                }
                 // A folder that already has the Android library of the screen test, so it is not downloaded again.
                 if (System.getProperty('robolectric.dependency.dir') != null) {
                     systemProperty 'robolectric.offline', 'true'

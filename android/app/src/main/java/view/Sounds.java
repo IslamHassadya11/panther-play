@@ -32,6 +32,45 @@ public final class Sounds {
     /** The sound effects of the game. */
     public enum Effect { CLICK, DICE, MOVE, RELEASE, CAPTURE, HOME, RIGHT, WRONG, SURPRISE, NOTICE, TURN, WARNING, TICK, WIN }
 
+    /** Where the music comes from, as on the computer. */
+    public enum Source {
+        /** The songs of the music folder. */
+        SOUNDTRACK,
+        /** The game's own themes, one for each screen. */
+        THEMES,
+        /** The songs, then the themes. */
+        BOTH,
+        /** No music. */
+        OFF
+    }
+
+    /** The game's own themes: one for the menus and one for each level. */
+    public enum Music {
+        /** "Night Panther": the calm theme of the menus. */
+        MENU,
+        /** "Panther Run": the lively theme of an Easy match. */
+        EASY,
+        /** "Panther Prowl": the driving theme of a Medium match. */
+        MEDIUM,
+        /** "Panther Storm": the fast, heavy theme of a Hard match. */
+        HARD;
+
+        /**
+         * @param level a game level
+         * @return the theme of that level
+         */
+        public static Music forLevel(model.Game.Level level) {
+            switch (level) {
+                case EASY:
+                    return EASY;
+                case MEDIUM:
+                    return MEDIUM;
+                default:
+                    return HARD;
+            }
+        }
+    }
+
     /** One song of the soundtrack. */
     public record Song(String file, String title, String artist, String cover) {
     }
@@ -49,6 +88,16 @@ public final class Sounds {
     private static float effectsVolume = 0.8f;
 
     private static final List<Song> SONGS = new ArrayList<>();
+    /** What can be played: the songs, the game's themes, or both, as chosen in Settings. */
+    private static final List<Song> TRACKS = new ArrayList<>();
+    /** The start of the file name of a theme in the list of tracks. */
+    private static final String THEME = "theme:";
+    /** The highest intensity of a level theme, as on the computer. */
+    static final int MAX_INTENSITY = 2;
+    private static Source source = Source.SOUNDTRACK;
+    /** The theme of the screen on display: the menus, or the level of the match. */
+    private static Music screenTheme = Music.MENU;
+    private static final android.os.Handler MAIN = new android.os.Handler(android.os.Looper.getMainLooper());
     private static MediaPlayer player;
     private static int current = -1;
     private static boolean musicOn = true;
@@ -108,6 +157,115 @@ public final class Sounds {
         } catch (IOException e) {
             // No songs.
         }
+        refreshTracks();
+    }
+
+    /** Builds the list of tracks again from the chosen source. */
+    private static void refreshTracks() {
+        TRACKS.clear();
+        if (source == Source.SOUNDTRACK || source == Source.BOTH) {
+            TRACKS.addAll(SONGS);
+        }
+        if (source == Source.THEMES || source == Source.BOTH) {
+            for (Music theme : Music.values()) {
+                TRACKS.add(new Song(THEME + theme.name(), Texts.get("song." + theme.name()), "Panther Ludo", ""));
+            }
+        }
+    }
+
+    /**
+     * Chooses where the music comes from: the songs, the game's themes, both, or none.
+     *
+     * @param chosen the source
+     */
+    public static void setSource(Source chosen) {
+        Source old = source;
+        source = chosen == null ? Source.SOUNDTRACK : chosen;
+        if (old == source) {
+            return;
+        }
+        refreshTracks();
+        stopPlayer();
+        current = -1;
+        if (source == Source.OFF || !musicOn) {
+            tell();
+        } else if (source == Source.THEMES) {
+            playTheme(screenTheme);
+        } else {
+            playSong(0);
+        }
+    }
+
+    /** @return where the music comes from */
+    public static Source source() {
+        return source;
+    }
+
+    /**
+     * Tells which screen is on display, so that with the game's themes each screen plays its own: the menus their
+     * theme, a match the theme of its level.
+     *
+     * @param theme the theme of the screen
+     */
+    public static void setScreenTheme(Music theme) {
+        if (theme == screenTheme) {
+            return;
+        }
+        screenTheme = theme;
+        Song now = song();
+        boolean themePlays = now == null || now.file().startsWith(THEME);
+        if (source == Source.THEMES && musicOn && themePlays) {
+            playTheme(theme);
+        }
+    }
+
+    private static void playTheme(Music theme) {
+        for (int i = 0; i < TRACKS.size(); i++) {
+            if (TRACKS.get(i).file().equals(THEME + theme.name())) {
+                playSong(i);
+                return;
+            }
+        }
+    }
+
+    /**
+     * Plays a theme: made into a sound file the first time, in the background, then played again and again while the
+     * themes alone are chosen.
+     */
+    private static void startTheme(Music theme, int index) {
+        MAKER.execute(() -> {
+            File file = new File(context.getCacheDir(), "theme_" + theme.name().toLowerCase() + ".wav");
+            try {
+                if (!file.exists()) {
+                    writeWave(file, ThemeSynth.renderSong(theme, 1));
+                }
+            } catch (IOException | RuntimeException e) {
+                return;
+            }
+            MAIN.post(() -> {
+                if (current != index || !musicOn || source == Source.OFF) {
+                    return;
+                }
+                stopPlayer();
+                try {
+                    MediaPlayer media = new MediaPlayer();
+                    media.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build());
+                    media.setDataSource(file.getPath());
+                    media.setVolume(musicVolume, musicVolume);
+                    media.setLooping(source == Source.THEMES || repeat);
+                    media.setOnCompletionListener(done -> next());
+                    media.prepare();
+                    media.start();
+                    player = media;
+                    paused = false;
+                } catch (IOException | RuntimeException e) {
+                    player = null;
+                }
+                tell();
+            });
+        });
+        tell();
     }
 
     // ------------------------------------------------------------------ sound effects
@@ -159,7 +317,7 @@ public final class Sounds {
 
     /** @return the songs of the soundtrack */
     public static List<Song> songs() {
-        return List.copyOf(SONGS);
+        return List.copyOf(TRACKS);
     }
 
     /** @param listener told whenever the song changes */
@@ -181,9 +339,17 @@ public final class Sounds {
         }
     }
 
+    /**
+     * @param song a song or a theme of the list
+     * @return the place of its cover picture in the app; the game's themes show the game's icon
+     */
+    public static String coverOf(Song song) {
+        return song.cover().isEmpty() ? "images/app/icon_128.png" : "music/covers/" + song.cover();
+    }
+
     /** @return the song now, or {@code null} for none */
     public static Song song() {
-        return current >= 0 && current < SONGS.size() ? SONGS.get(current) : null;
+        return current >= 0 && current < TRACKS.size() ? TRACKS.get(current) : null;
     }
 
     /** @return {@code true} while a song is heard */
@@ -205,10 +371,14 @@ public final class Sounds {
         if (player != null) {
             player.setVolume(volume, volume);
         }
-        if (!on) {
+        if (!on || source == Source.OFF) {
             stopPlayer();
-        } else if (player == null && !SONGS.isEmpty()) {
-            playSong(current < 0 ? 0 : current);
+        } else if (player == null && !TRACKS.isEmpty()) {
+            if (current < 0 && source == Source.THEMES && screenTheme != null) {
+                playTheme(screenTheme);
+            } else {
+                playSong(current < 0 ? 0 : current);
+            }
         }
         tell();
     }
@@ -234,16 +404,21 @@ public final class Sounds {
      * @param index its place in the list
      */
     public static void playSong(int index) {
-        if (SONGS.isEmpty() || context == null) {
+        if (TRACKS.isEmpty() || context == null) {
             return;
         }
-        current = Math.floorMod(index, SONGS.size());
+        current = Math.floorMod(index, TRACKS.size());
         stopPlayer();
         if (!musicOn) {
             tell();
             return;
         }
-        try (AssetFileDescriptor file = context.getAssets().openFd("music/" + SONGS.get(current).file())) {
+        Song track = TRACKS.get(current);
+        if (track.file().startsWith(THEME)) {
+            startTheme(Music.valueOf(track.file().substring(THEME.length())), current);
+            return;
+        }
+        try (AssetFileDescriptor file = context.getAssets().openFd("music/" + track.file())) {
             MediaPlayer media = new MediaPlayer();
             media.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME)
                     .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build());
@@ -268,10 +443,10 @@ public final class Sounds {
 
     /** Plays the next song (a random one when the songs are mixed). */
     public static void next() {
-        if (SONGS.isEmpty()) {
+        if (TRACKS.isEmpty()) {
             return;
         }
-        playSong(shuffle && SONGS.size() > 1 ? (current + 1 + RANDOM.nextInt(SONGS.size() - 1)) : current + 1);
+        playSong(shuffle && TRACKS.size() > 1 ? (current + 1 + RANDOM.nextInt(TRACKS.size() - 1)) : current + 1);
     }
 
     /** Plays the song before. */

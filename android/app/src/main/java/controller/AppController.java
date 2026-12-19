@@ -40,6 +40,7 @@ import view.GameWindows;
 import view.InfoScreens;
 import view.SetupScreen;
 import view.Sounds;
+import view.Speech;
 import view.Stage;
 import view.StartScreens;
 import view.Texts;
@@ -152,11 +153,19 @@ final class AppController implements StartScreens.WelcomeListener, StartScreens.
     private void applySettings() {
         Texts.setLanguage(Texts.languageNamed(settings.get(Settings.LANGUAGE, "ENGLISH")));
         Ui.setDark("DARK".equals(settings.get(Settings.APPEARANCE, "LIGHT")));
+        BoardView.setMinimap("FLAT".equals(settings.get(Settings.MINIMAP, "ROUND")) ? BoardView.MinimapStyle.FLAT
+                : BoardView.MinimapStyle.ROUND);
         BoardView.setLook(boardLook(), "NIGHT".equals(settings.get(Settings.TIME_OF_DAY, ""))
                 || "NIGHT".equals(settings.get(Settings.WEATHER, "")), weather());
         stage.applyDirection();
         stage.refreshLook();
         Sounds.setEffects(settings.isOn(Settings.SOUND_EFFECTS), percent(Settings.EFFECTS_VOLUME, 80));
+        try {
+            Sounds.setSource(Sounds.Source.valueOf(settings.get(Settings.MUSIC_SOURCE, "SOUNDTRACK")));
+        } catch (IllegalArgumentException e) {
+            Sounds.setSource(Sounds.Source.SOUNDTRACK);
+        }
+        Speech.set(settings.isSwitchedOn(Settings.READ_ALOUD), settings.get(Settings.READ_SPEED, "NORMAL"));
         Sounds.setMusic(settings.isOn(Settings.MUSIC), percent(Settings.MUSIC_VOLUME, 60),
                 settings.isSwitchedOn(Settings.SHUFFLE), settings.isSwitchedOn(Settings.REPEAT));
     }
@@ -365,9 +374,11 @@ final class AppController implements StartScreens.WelcomeListener, StartScreens.
     // ------------------------------------------------------------------ main menu
 
     void showMenu() {
+        Sounds.setScreenTheme(Sounds.Music.MENU);
         afterOverlay = null;
         String name = admin.isAdmin() ? admin.username().orElse("admin") : null;
         stage.show(StartScreens.menu(activity, name, SavedGame.exists(savedGameFile()), this));
+        offerTutorialOnce();
     }
 
     private Path savedGameFile() {
@@ -432,12 +443,86 @@ final class AppController implements StartScreens.WelcomeListener, StartScreens.
 
     @Override
     public void onlineChosen() {
-        GameWindows.info(stage, Texts.get("menu.online"), Texts.get("online.phoneSoon"));
+        view.OnlineScreen screen = new view.OnlineScreen(activity, online);
+        stage.show(screen);
+        online.open(screen);
     }
 
     @Override
     public void howToPlayChosen() {
-        showOverlay(InfoScreens.rules(activity, null, this::showMenu), this::showMenu);
+        startTutorial();
+    }
+
+    /** Play Online: the rooms of the room server and the online match. */
+    private final OnlineController online = new OnlineController(this);
+
+    /**
+     * Starts the online match the room started, on the game screen.
+     *
+     * @param game the match, as the room started it
+     * @return its game controller, or {@code null} if it could not get its number in the game history
+     */
+    GameController startOnlineMatch(Game game) {
+        try {
+            play(game, false);
+            return gameController;
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** @param text why the online room or match was lost, and what to do */
+    void showOnlineProblem(String text) {
+        GameWindows.info(stage, Texts.get("menu.online"), text);
+    }
+
+    /** The tutorial (How to Play): a short guided game against the computer. */
+    private final TutorialController tutorial = new TutorialController(this);
+
+    /** Starts the tutorial: its game on the game screen, in 2D, then its first step. */
+    private void startTutorial() {
+        Game game = tutorial.newGame();
+        play(game, false);
+        if (stage.screen() instanceof GameScreen screen) {
+            screen.setViewMode(BoardView.ViewMode.FLAT, false);
+            screen.runWhenIdle(() -> tutorial.showFirstStep(screen));
+        }
+    }
+
+    /** Skip, or the end of the last step: the tutorial and its game end, and the main menu opens. */
+    void tutorialEnded() {
+        tutorial.stop();
+        if (gameController != null) {
+            gameController.stop();
+            gameController = null;
+        }
+        showMenu();
+    }
+
+    /** The first time the app opens, the main menu offers the tutorial once: FIRST TIME HERE? */
+    private void offerTutorialOnce() {
+        if (settings.contains(Settings.TUTORIAL_OFFERED)) {
+            return;
+        }
+        settings.set(Settings.TUTORIAL_OFFERED, true);
+        settings.save();
+        android.widget.LinearLayout card = view.Widgets.card(activity);
+        card.addView(new view.Widgets.Title(activity, Texts.upper("tutorial.firstTitle"), 28),
+                view.Widgets.wide(0, 6));
+        card.addView(view.Widgets.label(activity, Texts.get("tutorial.firstLine"), 15, false, view.Ui.text()),
+                view.Widgets.wide(0, 12));
+        view.Widgets.ComicKey start = new view.Widgets.ComicKey(activity, Texts.upper("tutorial.start"),
+                view.Widgets.PINK_PURPLE).size(44, 18);
+        view.Widgets.ComicKey later = new view.Widgets.ComicKey(activity, Texts.upper("tutorial.notNow"),
+                view.Widgets.LILAC).size(40, 17);
+        card.addView(start, view.Widgets.wide(0, 8));
+        card.addView(later, view.Widgets.wide(0, 0));
+        Stage.Window window = stage.open(card, null);
+        start.setOnClickListener(v -> {
+            window.close();
+            startTutorial();
+        });
+        later.setOnClickListener(v -> window.close());
     }
 
     @Override
@@ -543,6 +628,14 @@ final class AppController implements StartScreens.WelcomeListener, StartScreens.
         screen.setViewMode(viewMode(), false);
         afterOverlay = null;
         stage.show(screen);
+        if (testMode != null) {
+            testMode.stop();
+            testMode = null;
+        }
+        if (game.isTestGame() && admin.isAdmin() && !tutorial.isTutorial(game)) {
+            testMode = new TestModeController(game, controller, admin, screen);
+        }
+        Sounds.setScreenTheme(Sounds.Music.forLevel(game.level()));
         if (intro) {
             screen.playIntro();
         }
@@ -550,6 +643,8 @@ final class AppController implements StartScreens.WelcomeListener, StartScreens.
     }
 
     private final Map<GameController, GameScreen> screenOf = new HashMap<>();
+    /** The admin's test panel of the test game on the screen, or {@code null}. */
+    private TestModeController testMode;
 
     private BoardView.ViewMode viewMode() {
         try {
@@ -595,6 +690,19 @@ final class AppController implements StartScreens.WelcomeListener, StartScreens.
             showMenu();
             return;
         }
+        if (online.isPlaying()) {
+            // Online the game goes on for the others, and the computer plays for this player.
+            List<GameWindows.Choice> choices = new ArrayList<>();
+            choices.add(new GameWindows.Choice(Texts.get("save.leave.stay"), Widgets.GREEN, () -> {
+            }));
+            choices.add(new GameWindows.Choice(Texts.get("online.leave"), Widgets.RED, () -> {
+                online.leaveMatch();
+                gameController = null;
+                showMenu();
+            }));
+            GameWindows.message(stage, Texts.get("save.leave.title"), Texts.get("online.quitConfirm"), choices);
+            return;
+        }
         gameController.setPaused(true);
         Game game = gameController.game();
         List<GameWindows.Choice> choices = new ArrayList<>();
@@ -631,6 +739,7 @@ final class AppController implements StartScreens.WelcomeListener, StartScreens.
      * @param controller the match's controller
      */
     void matchFinished(GameController controller) {
+        online.matchEnded();
         Game game = controller.game();
         controller.stop();
         gameController = null;

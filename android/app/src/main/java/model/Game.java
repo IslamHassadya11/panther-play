@@ -1825,6 +1825,39 @@ public final class Game {
         }
 
         /**
+         * Changes a square of the shared track to another kind, so the admin can test what happens there: a question
+         * square of a difficulty, a surprise square, a star or a plain square. Start squares and arrows keep their
+         * kind. A panther standing on it stays; the new square works the next time a panther stops on it.
+         *
+         * @param square        a square of the shared track
+         * @param type          {@link Square.Type#QUESTION}, {@link Square.Type#SURPRISE}, {@link Square.Type#STAR} or
+         *                      {@link Square.Type#REGULAR}
+         * @param questionLevel the difficulty of a question square; ignored for the other kinds
+         * @return {@link Outcome#DONE}; {@link Outcome#NOT_NOW} if the game does not wait for a roll;
+         *         {@link Outcome#DOES_NOT_FIT} if the square is not on the shared track, is a start square or an arrow,
+         *         the kind is another one, a question square has no difficulty, or this level has no questions and
+         *         surprises
+         */
+        public Outcome changeSquare(Square square, Square.Type type, Level questionLevel) {
+            if (phase != Phase.AWAITING_ROLL) {
+                return Outcome.NOT_NOW;
+            }
+            boolean onTrack = board.sharedTrack().stream().anyMatch(s -> s == square);
+            boolean fixed = square.type() == Square.Type.START || square.type() == Square.Type.ARROW;
+            boolean kind = type == Square.Type.QUESTION || type == Square.Type.SURPRISE || type == Square.Type.STAR
+                    || type == Square.Type.REGULAR;
+            boolean special = type == Square.Type.QUESTION || type == Square.Type.SURPRISE;
+            if (!onTrack || fixed || !kind || type == Square.Type.QUESTION && questionLevel == null
+                    || special && level.questionSquares() == 0) {
+                return Outcome.DOES_NOT_FIT;
+            }
+            board.replaceSquare(square, Square.create(square.id(), type, square.position(), null,
+                    type == Square.Type.QUESTION ? questionLevel : null));
+            listeners.forEach(Listener::testChanged);
+            return Outcome.DONE;
+        }
+
+        /**
          * Ends the game now, as if it had been played to the end: players who finished keep their places, the others
          * follow by how far their panthers got.
          *
