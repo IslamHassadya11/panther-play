@@ -1,0 +1,53 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.teampanther.pantherludo'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.teampanther.pantherludo'
+        minSdk 34
+        targetSdk 35
+        versionCode 1
+        versionName '3.0.0'
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.debug
+        }
+    }
+
+    androidResources {
+        // The songs are played straight from the app, so they are kept as they are.
+        noCompress 'mp3'
+    }
+
+    lint {
+        abortOnError false
+    }
+
+    testOptions {
+        unitTests {
+            includeAndroidResources = true
+            all {
+                systemProperty 'robolectric.graphicsMode', 'NATIVE'
+                systemProperty 'shots.dir', System.getProperty('shots.dir', "${buildDir}/shots")
+                maxHeapSize = '3g'
+            }
+        }
+    }
+}
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.robolectric:robolectric:4.14.1'
+}
