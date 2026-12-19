@@ -26,7 +26,7 @@ import model.RoomMessages;
 final class RoomClient {
 
     /** The room server of the game, the same one as on the computer. */
-    static final String DEFAULT_SERVER = "https://pantherludo.islamhassadya.com";
+    static final String DEFAULT_SERVER = "https://pantherludolive.islamhassadya.com";
     /** The room server used: the game's own, or another one for a test ({@code -Dpantherludo.server=...}). */
     static final String SERVER = System.getProperty("pantherludo.server", DEFAULT_SERVER);
 
